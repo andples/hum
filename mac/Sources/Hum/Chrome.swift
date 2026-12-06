@@ -1,9 +1,12 @@
 import AppKit
 import SwiftUI
 
-/// Borderless panel that can take keyboard focus.
+/// The command bar's panel, set up like Sol's: titled (title bar hidden) and non-activating,
+/// so it takes the keyboard without making hum the active app. AeroSpace sees no app
+/// switch and leaves focus alone.
 final class KeyPanel: NSPanel {
     override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { true }
 }
 
 /// The shared look of hum's panels: blur, a tint of the theme background, rounded corners.
@@ -43,10 +46,18 @@ extension Color {
 
 func makePanel(_ size: NSSize, key: Bool) -> NSPanel {
     let p: NSPanel = key
-        ? KeyPanel(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless, .nonactivatingPanel],
+        ? KeyPanel(contentRect: NSRect(origin: .zero, size: size),
+                   styleMask: [.titled, .fullSizeContentView, .nonactivatingPanel],
                    backing: .buffered, defer: false)
         : NSPanel(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless, .nonactivatingPanel],
                   backing: .buffered, defer: false)
+    if key {
+        p.titleVisibility = .hidden
+        p.titlebarAppearsTransparent = true
+        for b in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+            p.standardWindowButton(b)?.isHidden = true
+        }
+    }
     p.isOpaque = false
     p.backgroundColor = .clear
     p.hasShadow = true
@@ -62,4 +73,17 @@ func makePanel(_ size: NSSize, key: Bool) -> NSPanel {
 func activeScreen() -> NSScreen? {
     let mouse = NSEvent.mouseLocation
     return NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) } ?? NSScreen.main
+}
+
+/// Appends a line to ~/Library/Logs/hum-app.log (hotkeys, bar focus), for debugging.
+func debugLog(_ message: String) {
+    let url = URL(fileURLWithPath: NSHomeDirectory() + "/Library/Logs/hum-app.log")
+    let line = "\(Date().formatted(.iso8601)) \(message)\n"
+    if let h = try? FileHandle(forWritingTo: url) {
+        h.seekToEndOfFile()
+        h.write(Data(line.utf8))
+        try? h.close()
+    } else {
+        try? Data(line.utf8).write(to: url)
+    }
 }

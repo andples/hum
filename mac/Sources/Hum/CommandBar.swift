@@ -107,8 +107,6 @@ final class CommandBar: NSObject, NSWindowDelegate {
     private var hosting: NSHostingView<BarView>!
     private var poll: Timer?
     private var anchorTop: CGFloat = 0
-    /// The app that had focus before the bar opened; it gets focus back on close.
-    private var previous: NSRunningApplication?
     static let width: CGFloat = 640
 
     var isVisible: Bool { panel.isVisible }
@@ -135,10 +133,8 @@ final class CommandBar: NSObject, NSWindowDelegate {
         relayout()
         panel.setFrameOrigin(NSPoint(x: screen.midX - Self.width / 2, y: anchorTop - panel.frame.height))
         let front = NSWorkspace.shared.frontmostApplication
-        if front?.processIdentifier != getpid() { previous = front }
-        // Take focus for real, so keystrokes can't end up in the app underneath.
-        NSApp.activate()
         panel.makeKeyAndOrderFront(nil)
+        debugLog("bar show: key \(panel.isKeyWindow) active \(NSApp.isActive) front \(front?.localizedName ?? "-")")
         if let field = hosting.firstDescendant(of: NSTextField.self) { panel.makeFirstResponder(field) }
         refreshStatus()
         poll?.invalidate()
@@ -148,15 +144,11 @@ final class CommandBar: NSObject, NSWindowDelegate {
     }
 
     func hide() {
+        if panel.isVisible { debugLog("bar hide: key \(panel.isKeyWindow) front \(NSWorkspace.shared.frontmostApplication?.localizedName ?? "-")") }
         poll?.invalidate()
         poll = nil
-        let wasVisible = panel.isVisible
         panel.orderOut(nil)
         model.listening = false
-        if wasVisible, NSApp.isActive, let p = previous {
-            p.activate()
-        }
-        previous = nil
     }
 
     /// Keeps the top edge still while the list grows and shrinks.
@@ -180,6 +172,7 @@ final class CommandBar: NSObject, NSWindowDelegate {
     }
 
     func windowDidResignKey(_ notification: Notification) {
+        debugLog("bar resigned key, front \(NSWorkspace.shared.frontmostApplication?.localizedName ?? "-")")
         if !model.listening { hide() }
     }
 }

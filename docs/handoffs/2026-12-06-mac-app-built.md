@@ -18,7 +18,7 @@ Follows `2026-12-06-mac-app.md`. The app is in `mac/` (see `mac/README.md`).
 
 ## Verified on the Mac
 - Swift unit tests, plus a client test against the live daemon (`HUM_TEST_SOCKET`).
-- All 8 hotkeys register; ⌃⌥P opens the bar and it takes focus.
+- All 8 hotkeys register; ⌘⌥M opens the bar and it takes focus.
 - `utheme clients` lists hum following the current theme.
 - Bar rendering in the dark fallback and a utheme palette (`HUM_SNAPSHOT`).
 

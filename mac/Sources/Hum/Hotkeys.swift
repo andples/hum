@@ -46,12 +46,13 @@ final class Hotkeys {
                 failed.append(spec)
             }
         }
-        NSLog("hum: hotkeys registered %d, failed %@", bindings.count, failed.joined(separator: " "))
+        debugLog("hotkeys registered \(bindings.count), failed \(failed)")
         return failed
     }
 
     private func fire(_ id: UInt32, pressed: Bool) {
         guard let b = bindings[id] else { return }
+        debugLog("hotkey \(b.spec) \(pressed ? "down" : "up") -> \(b.command)")
         if pressed { onPress?(b) } else { onRelease?(b) }
     }
 
