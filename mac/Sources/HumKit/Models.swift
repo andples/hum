@@ -54,3 +54,28 @@ public func clock(_ seconds: Int) -> String {
     return s >= 3600 ? String(format: "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60)
                      : String(format: "%d:%02d", s / 60, s % 60)
 }
+
+/// One `history` entry: what was run and what came back.
+public struct HistoryEntry: Decodable, Equatable, Sendable {
+    public let at: Int
+    public let input: String
+    /// command | agent | error
+    public let kind: String
+    public let message: String
+    public let tools: [String]?
+
+    public init(at: Int, input: String, kind: String, message: String, tools: [String]?) {
+        self.at = at; self.input = input; self.kind = kind; self.message = message; self.tools = tools
+    }
+}
+
+/// "now", "5m", "3h", "2d" since a unix time.
+public func ago(_ at: Int, now: Date = Date()) -> String {
+    let s = max(0, Int(now.timeIntervalSince1970) - at)
+    switch s {
+    case ..<60: return "now"
+    case ..<3600: return "\(s / 60)m"
+    case ..<86400: return "\(s / 3600)h"
+    default: return "\(s / 86400)d"
+    }
+}

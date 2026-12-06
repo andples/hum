@@ -49,6 +49,23 @@ hum ask make a playlist of every kendrick studio album
 
 Free text that isn't a command goes to the agent automatically.
 
+## Skills
+
+Prompts with named inputs, in `~/.config/hum/skills/<name>.md`:
+
+```markdown
+---
+description: Play an album
+args: (album) [repeat] [shuffle]
+---
+Find the album the user names and play it from the first track. If they asked for repeat,
+repeat the album; if they asked for shuffle, shuffle it.
+```
+
+`hum /play_album damn shuffle`, or the same in the command bar. `(x)` is required, `[x]`
+optional; the agent maps what you type onto them. Examples are in `contrib/skills/`.
+`hum skills` lists them, `hum history` shows recent runs.
+
 ## Agent
 
 - `backend = "api"`: needs an Anthropic API key. Use `api_key_cmd` so the key stays out of

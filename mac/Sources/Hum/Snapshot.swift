@@ -27,8 +27,25 @@ enum Snapshot {
                                          "item": ["name": "DNA.", "artists": "Kendrick Lamar", "duration_s": 185]],
                                         as: PlayerState.self)
         write(BarView(model: model), to: dir + "/bar.png")
-        let empty = BarModel(client: client)
-        write(BarView(model: empty), to: dir + "/bar-empty.png")
+        let hist = BarModel(client: client)
+        let now = Int(Date().timeIntervalSince1970)
+        hist.history = [
+            HistoryEntry(at: now - 40, input: "/play_album damn shuffle", kind: "agent",
+                         message: "Playing DAMN. by Kendrick Lamar with shuffle on and repeat off. I picked the standard edition, not the Collectors Edition.",
+                         tools: ["search \u{201C}DAMN. Kendrick Lamar\u{201D}", "play", "repeat off"]),
+            HistoryEntry(at: now - 300, input: "vol +", kind: "command", message: "Volume 35", tools: []),
+            HistoryEntry(at: now - 4000, input: "playlist jazz", kind: "error", message: "no match for 'jazz'", tools: []),
+        ]
+        hist.historySel = 0
+        hist.state = model.state
+        write(BarView(model: hist), to: dir + "/bar-history.png")
+        let res = BarModel(client: client)
+        res.run = .init(input: "make a private playlist of every kendrick lamar studio album",
+                        steps: ["search \u{201C}Kendrick Lamar\u{201D}", "artist albums", "create \u{201C}Kendrick Lamar \u{2014} Studio Albums\u{201D}"],
+                        message: "I created the private playlist \u{201C}Kendrick Lamar \u{2014} Studio Albums\u{201D} with 90 tracks: Section.80, good kid, m.A.A.d city, To Pimp A Butterfly, DAMN., Mr. Morale & The Big Steppers and GNX, in release order.\n\nI left out Overly Dedicated (a mixtape), untitled unmastered. and the Black Panther soundtrack.",
+                        failed: false, working: false)
+        res.state = model.state
+        write(BarView(model: res), to: dir + "/bar-result.png")
         exit(0)
     }
 

@@ -28,9 +28,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         if Snapshot.runIfAsked(client: client) { return }
         bar = CommandBar(client: client)
-        bar.model.submit = { [weak self] input in
-            self?.bar.hide()
-            self?.run(input)
+        bar.model.commandDone = { [weak self] message, failed in
+            guard let self else { return }
+            self.bar.hide()
+            if !message.isEmpty { self.toast.show(message, failed ? .error : .info, seconds: 1.6) }
+            self.refreshStatus()
         }
         settingsWindow = SettingsWindow(socketPath: client.socketPath)
 
@@ -201,8 +203,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard voice.isListening else { return }
         voice.stop { [weak self] text in
             guard let self else { return }
-            self.bar.hide()
-            if !text.isEmpty { self.run(text) }
+            self.bar.model.listening = false
+            // Voice runs show in the bar, like typed ones.
+            if text.isEmpty { self.bar.hide() } else { self.bar.model.start(text) }
         }
     }
 

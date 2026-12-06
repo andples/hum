@@ -50,15 +50,18 @@ an error.
 | `config` | — | the whole config as JSON |
 | `reload` | — | `{"reloaded": true}`. Re-reads config.toml |
 | `reset` | — | `{"reset": true}`. Forgets the agent conversation |
+| `skills` | — | `[Skill]` |
+| `history` | `{"limit": n}` (optional, default 50) | `[HistoryEntry]`, newest first |
 
 ### `run`
 
 This is the main entry point for hotkeys, the command bar and voice transcripts. Routing:
 
 1. A leading alias word is expanded from `[aliases]`.
-2. `?text` or `ask text` goes to the agent.
-3. A fixed command is executed directly, with no LLM. See the grammar below.
-4. Anything else goes to the agent when `agent.fallback = true` (the default).
+2. `/name text` runs a skill (below). An unknown name is an error.
+3. `?text` or `ask text` goes to the agent.
+4. A fixed command is executed directly, with no LLM. See the grammar below.
+5. Anything else goes to the agent when `agent.fallback = true` (the default).
 
 `Outcome`:
 
@@ -91,7 +94,7 @@ Spotify search.
 {
   "label": "HUMBLE.",
   "detail": "Kendrick Lamar",
-  "kind": "verb|track|album|artist|playlist|device|option|alias|agent",
+  "kind": "verb|track|album|artist|playlist|device|option|alias|agent|skill",
   "replace": "play spotify:track:7KXjTSCq5nL1LoYtL7XAwS",
   "run": true
 }
@@ -103,6 +106,8 @@ Spotify search.
 - If nothing matches a non-empty input, there's a single `kind: "agent"` item whose
   `replace` is `? <input>`.
 - An input starting with `?` gets no completions.
+- `/na` lists matching skills (`detail` is the input list). Once there's a space, the one
+  matching skill comes back as a hint with `replace` equal to the input and `run: true`.
 
 `replace` contains URIs, which aren't pretty. Show `label` / `detail` in the UI. Submitting
 the raw typed text works too, and the agent handles it.
@@ -125,6 +130,43 @@ the raw typed text works too, and the agent handles it.
 ```
 
 There is no push channel yet. Poll `status` while the UI is visible, roughly every 1–3 s.
+
+## Skills
+
+Markdown files in `~/.config/hum/skills/` (`$HUM_CONFIG_DIR/skills`); the file name is the
+skill name. They're read on every use, so no reload is needed.
+
+```markdown
+---
+description: Play an album
+args: (album) [repeat] [shuffle]
+---
+Find the album the user names and play it from the first track. ...
+```
+
+`/play_album damn shuffle` sends the body, the input list and the typed text to the agent,
+which maps the text onto the inputs. `(x)` is required, `[x]` optional. `{{input}}` in the
+body is replaced with the typed text. A skill with a required input fails without text.
+
+`Skill`:
+
+```json
+{"name": "play_album", "description": "Play an album", "args": "(album) [repeat] [shuffle]",
+ "params": [{"name": "album", "optional": false}, {"name": "repeat", "optional": true}]}
+```
+
+## History
+
+Every `run` and `ask` is recorded in `~/.local/state/hum/history.jsonl` (the last 500).
+
+`HistoryEntry`:
+
+```json
+{"at": 1765000000, "input": "/play_album damn shuffle", "kind": "command|agent|error",
+ "message": "Playing DAMN. …", "tools": ["search “DAMN.”", "play"]}
+```
+
+`tools` are the `detail`s of the agent's progress events.
 
 ## Fixed-command grammar
 

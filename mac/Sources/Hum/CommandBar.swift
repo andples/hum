@@ -3,19 +3,36 @@ import HumKit
 import SwiftUI
 
 /// What the command bar shows. Completions come from the daemon (`complete`), never the agent.
+/// With nothing typed it shows the history; a run started here shows its result in place.
 @MainActor
 final class BarModel: ObservableObject {
+    enum Mode { case input, history, result }
+
+    /// A run started from the bar (or voice), shown until something new is typed.
+    struct Run: Equatable {
+        var input: String
+        var steps: [String] = []
+        var message = ""
+        var failed = false
+        var working = true
+    }
+
     @Published var text = "" { didSet { if text != oldValue { textChanged() } } }
-    @Published var items: [Completion] = []
+    @Published var items: [Completion] = [] { didSet { bump() } }
     @Published var selected: Int?
-    @Published var listening = false
+    @Published var listening = false { didSet { bump() } }
+    @Published var history: [HistoryEntry] = [] { didSet { bump() } }
+    @Published var historySel: Int? { didSet { bump() } }
+    @Published var run: Run? { didSet { bump() } }
     @Published var state: PlayerState?
     @Published var stateAt = Date()
     /// Bumped to move the caret to the end after replacing the text.
     @Published var caretToken = 0
+    /// Bumped whenever the bar's height may change.
+    @Published var layoutToken = 0
 
-    /// Runs a command; the bar closes first.
-    var submit: ((String) -> Void)?
+    /// A fixed command finished: the bar closes and shows `message` as a toast.
+    var commandDone: ((String, Bool) -> Void)?
     var close: (() -> Void)?
 
     let client: HumClient
@@ -23,8 +40,20 @@ final class BarModel: ObservableObject {
     private var itemsFor = ""
     private var debounce: DispatchWorkItem?
     private var generation = 0
+    static let historyRows = 8
 
     init(client: HumClient) { self.client = client }
+
+    var mode: Mode {
+        if listening { return .input }
+        let empty = text.trimmingCharacters(in: .whitespaces).isEmpty
+        if empty, run != nil { return .result }
+        return empty ? .history : .input
+    }
+
+    var shownHistory: [HistoryEntry] { Array(history.prefix(Self.historyRows)) }
+
+    private func bump() { layoutToken &+= 1 }
 
     func reset() {
         debounce?.cancel()
@@ -32,13 +61,28 @@ final class BarModel: ObservableObject {
         items = []
         itemsFor = ""
         selected = nil
+        historySel = nil
+        run = nil
         listening = false
+        loadHistory()
+    }
+
+    func loadHistory() {
+        client.send("history", ["limit": 40], onEvent: nil) { result in
+            DispatchQueue.main.async { [weak self] in
+                guard let self, let any = try? result.get(),
+                      let h = try? Decode.value(any, as: [HistoryEntry].self) else { return }
+                self.history = h
+            }
+        }
     }
 
     private func textChanged() {
         debounce?.cancel()
+        bump()
         guard !listening else { return }
         let input = text
+        if !input.isEmpty { run = nil; historySel = nil }
         if input.trimmingCharacters(in: .whitespaces).isEmpty || input.hasPrefix("?") {
             items = []
             itemsFor = input
@@ -66,17 +110,30 @@ final class BarModel: ObservableObject {
     }
 
     func move(_ delta: Int) {
-        guard !items.isEmpty else { return }
-        let i = ((selected ?? (delta > 0 ? -1 : items.count)) + delta + items.count) % items.count
-        selected = i
+        switch mode {
+        case .history:
+            let n = shownHistory.count
+            guard n > 0 else { return }
+            historySel = ((historySel ?? (delta > 0 ? -1 : n)) + delta + n) % n
+        case .input:
+            guard !items.isEmpty else { return }
+            selected = ((selected ?? (delta > 0 ? -1 : items.count)) + delta + items.count) % items.count
+        case .result:
+            break
+        }
     }
 
     /// Tab, or a click: take the item's text; run it if it's complete.
     func accept(_ index: Int? = nil, runIfReady: Bool) {
+        if mode == .history {
+            guard let i = index ?? historySel, shownHistory.indices.contains(i) else { return }
+            if runIfReady { start(shownHistory[i].input) } else { text = shownHistory[i].input; caretToken += 1 }
+            return
+        }
         guard let i = index ?? selected ?? (items.isEmpty ? nil : 0), items.indices.contains(i) else { return }
         let item = items[i]
         if item.run && runIfReady {
-            submit?(item.kind == "agent" ? text : item.replace)
+            start(item.kind == "agent" ? text : item.replace)
             return
         }
         text = item.replace
@@ -85,6 +142,7 @@ final class BarModel: ObservableObject {
 
     /// Return.
     func enter() {
+        if mode == .history { accept(runIfReady: true); return }
         let input = text.trimmingCharacters(in: .whitespaces)
         guard !input.isEmpty else { return }
         if let i = selected, itemsFor == text, items.indices.contains(i),
@@ -92,7 +150,46 @@ final class BarModel: ObservableObject {
             // A completion that only repeats what's typed (`play ` for "play") runs the typed text.
             accept(i, runIfReady: true)
         } else {
-            submit?(input)
+            start(input)
+        }
+    }
+
+    /// Runs `input` and shows the result here. A fixed command closes the bar instead.
+    func start(_ input: String) {
+        debounce?.cancel()
+        let input = input.trimmingCharacters(in: .whitespaces)
+        guard !input.isEmpty else { return }
+        text = ""
+        items = []
+        historySel = nil
+        run = Run(input: input)
+        client.send("run", ["input": input], onEvent: { [weak self] event in
+            guard let self, self.run?.input == input else { return }
+            if let d = (event["detail"] as? String) ?? (event["name"] as? String) { self.run?.steps.append(d) }
+        }) { result in
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                let current = self.run?.input == input
+                switch result {
+                case .success(let any):
+                    let outcome = try? Decode.value(any, as: Outcome.self)
+                    let message = outcome?.message ?? ""
+                    if outcome?.kind != "agent", self.run?.steps.isEmpty ?? true {
+                        if current { self.run = nil }
+                        self.commandDone?(message, false)
+                    } else if current {
+                        self.run?.message = message
+                        self.run?.working = false
+                    }
+                case .failure(let error):
+                    if current {
+                        self.run?.message = "\(error)"
+                        self.run?.failed = true
+                        self.run?.working = false
+                    }
+                }
+                self.loadHistory()
+            }
         }
     }
 }
@@ -157,6 +254,7 @@ final class CommandBar: NSObject, NSWindowDelegate {
         let h = hosting.fittingSize.height
         guard abs(h - panel.frame.height) > 0.5 else { return }
         let top = panel.isVisible ? panel.frame.maxY : anchorTop
+        debugLog("bar height \(Int(h))")
         panel.setFrame(NSRect(x: panel.frame.minX, y: top - h, width: Self.width, height: h), display: true)
     }
 
@@ -198,16 +296,49 @@ struct BarView: View {
             .padding(.horizontal, 18)
             .frame(height: 58)
 
-            if !model.items.isEmpty {
-                rule(c)
-                VStack(spacing: 2) {
-                    ForEach(Array(model.items.enumerated()), id: \.offset) { i, item in
-                        Row(item: item, selected: model.selected == i, colors: c)
-                            .contentShape(Rectangle())
-                            .onTapGesture { model.accept(i, runIfReady: true) }
+            switch model.mode {
+            case .input:
+                if !model.items.isEmpty {
+                    rule(c)
+                    VStack(spacing: 2) {
+                        ForEach(Array(model.items.enumerated()), id: \.offset) { i, item in
+                            Row(item: item, selected: model.selected == i, colors: c)
+                                .contentShape(Rectangle())
+                                .onTapGesture { model.accept(i, runIfReady: true) }
+                        }
+                    }
+                    .padding(6)
+                }
+            case .history:
+                if !model.history.isEmpty {
+                    rule(c)
+                    VStack(spacing: 2) {
+                        ForEach(Array(model.shownHistory.enumerated()), id: \.offset) { i, e in
+                            HistoryRow(entry: e, selected: model.historySel == i, colors: c)
+                                .contentShape(Rectangle())
+                                .onTapGesture { model.historySel = i }
+                        }
+                    }
+                    .padding(6)
+                    if let i = model.historySel, model.shownHistory.indices.contains(i) {
+                        let e = model.shownHistory[i]
+                        rule(c)
+                        Output(steps: e.tools ?? [], message: e.message, failed: e.kind == "error",
+                               working: false, colors: c)
                     }
                 }
-                .padding(6)
+            case .result:
+                if let r = model.run {
+                    rule(c)
+                    HStack(spacing: 8) {
+                        Image(systemName: "sparkles").font(.system(size: 11)).foregroundStyle(Color(c.accent))
+                        Text(r.input).font(.system(size: 12)).foregroundStyle(Color(c.muted)).lineLimit(1)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 18)
+                    .padding(.top, 10)
+                    Output(steps: r.steps, message: r.message, failed: r.failed, working: r.working, colors: c)
+                }
             }
 
             rule(c)
@@ -218,7 +349,7 @@ struct BarView: View {
         .frame(width: CommandBar.width)
         .background(PanelBackground(colors: c, radius: 14))
         .environment(\.colorScheme, c.dark ? .dark : .light)
-        .onChange(of: model.items) { _, _ in DispatchQueue.main.async { (NSApp.delegate as? AppDelegate)?.bar.relayout() } }
+        .onChange(of: model.layoutToken) { _, _ in DispatchQueue.main.async { (NSApp.delegate as? AppDelegate)?.bar.relayout() } }
     }
 
     private func rule(_ c: Colors) -> some View {
@@ -267,6 +398,95 @@ private struct Row: View {
         case "agent": "sparkles"
         default: "command"
         }
+    }
+}
+
+private struct HistoryRow: View {
+    let entry: HistoryEntry
+    let selected: Bool
+    let colors: Colors
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: entry.kind == "agent" ? "sparkles" : entry.kind == "error" ? "exclamationmark.circle" : "command")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(Color(entry.kind == "error" ? colors.error : selected ? colors.accent : colors.muted))
+                .frame(width: 18)
+            Text(entry.input)
+                .font(.system(size: 14))
+                .foregroundStyle(Color(colors.foreground))
+                .lineLimit(1)
+                .layoutPriority(1)
+            Text(entry.message)
+                .font(.system(size: 12))
+                .foregroundStyle(Color(colors.muted))
+                .lineLimit(1)
+            Spacer(minLength: 8)
+            Text(ago(entry.at))
+                .font(.system(size: 11))
+                .monospacedDigit()
+                .foregroundStyle(Color(colors.muted))
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 32)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
+            .fill(selected ? Color(colors.selection) : .clear))
+    }
+}
+
+/// An agent run's steps and its full reply, scrolling past a maximum height.
+private struct Output: View {
+    let steps: [String]
+    let message: String
+    let failed: Bool
+    let working: Bool
+    let colors: Colors
+    static let maxHeight: CGFloat = 380
+    static let textWidth: CGFloat = CommandBar.width - 36
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if !steps.isEmpty || working {
+                VStack(alignment: .leading, spacing: 3) {
+                    ForEach(Array(steps.enumerated()), id: \.offset) { i, step in
+                        HStack(spacing: 6) {
+                            if working && i == steps.count - 1 {
+                                ProgressView().controlSize(.mini)
+                            } else {
+                                Image(systemName: "checkmark").font(.system(size: 9, weight: .semibold))
+                            }
+                            Text(step).lineLimit(1)
+                        }
+                    }
+                    if working && steps.isEmpty { ProgressView().controlSize(.mini) }
+                }
+                .font(.system(size: 11))
+                .foregroundStyle(Color(colors.muted))
+            }
+            if !message.isEmpty {
+                let h = Self.height(message)
+                ScrollView {
+                    Text(message)
+                        .font(.system(size: 14))
+                        .foregroundStyle(Color(failed ? colors.error : colors.foreground))
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .scrollIndicators(h > Self.maxHeight ? .automatic : .never)
+                .frame(height: min(h, Self.maxHeight))
+            }
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    static func height(_ s: String) -> CGFloat {
+        let r = (s as NSString).boundingRect(with: NSSize(width: textWidth, height: .greatestFiniteMagnitude),
+                                             options: [.usesLineFragmentOrigin, .usesFontLeading],
+                                             attributes: [.font: NSFont.systemFont(ofSize: 14)])
+        return ceil(r.height) + 6
     }
 }
 
