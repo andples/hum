@@ -66,7 +66,8 @@ repeat the album; if they asked for shuffle, shuffle it.
 Type `play album damn shuffle` in the command bar, or `hum play album damn shuffle`. `(x)`
 is required, `[x]` optional; the agent maps what you type onto them. A skill wins over a fixed
 command with the same first words. `contrib/skills/` has 17 to copy, from `about this` to
-`dj set` and `clean up`. `hum skills` lists them, `hum history` shows recent runs.
+`dj set` and `clean up`. `hum skills` lists them, `hum history` shows recent runs. How to write one, what the agent
+receives and which tools it has: [docs/SKILLS.md](docs/SKILLS.md).
 
 ## Usage
 

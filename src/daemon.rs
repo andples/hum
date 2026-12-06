@@ -95,7 +95,16 @@ async fn connection(core: Arc<Core>, stream: UnixStream) -> Result<()> {
             let method = req["method"].as_str().unwrap_or("");
             let reply = match dispatch(&core, method, &req["params"], &events).await {
                 Ok(result) => json!({"id": id, "ok": true, "result": result}),
-                Err(e) => json!({"id": id, "ok": false, "error": format!("{e:#}")}),
+                Err(e) => {
+                    // `error` is a short label; `detail` the full text, when they differ.
+                    let full = format!("{e:#}");
+                    let label = crate::errors::summary(&full);
+                    if label == full {
+                        json!({"id": id, "ok": false, "error": label})
+                    } else {
+                        json!({"id": id, "ok": false, "error": label, "detail": full})
+                    }
+                }
             };
             let _ = tx.send(reply);
         });
@@ -122,13 +131,21 @@ pub async fn dispatch(core: &Core, method: &str, params: &Value, events: &(dyn F
             let text = input();
             let result = if method == "run" { core.run(&text, &record).await } else { core.ask(&text, &record).await };
             let tools = tools.into_inner().unwrap();
+            // `"record": false`: a front end's live updates (a volume slider) stay out of history.
+            if params["record"] == false {
+                return Ok(serde_json::to_value(result?)?);
+            }
             match result {
                 Ok(o) => {
-                    core.history.add(&text, o.kind, &o.message, tools, o.data["usage"].clone());
+                    let extra = if o.data["usage"].is_null() { Value::Null } else { json!({"usage": o.data["usage"].clone()}) };
+                    core.history.add(&text, o.kind, &o.message, tools, extra);
                     serde_json::to_value(o)?
                 }
                 Err(e) => {
-                    core.history.add(&text, "error", &format!("{e:#}"), tools, Value::Null);
+                    let full = format!("{e:#}");
+                    let label = crate::errors::summary(&full);
+                    let detail = if label == full { Value::Null } else { json!({"detail": full}) };
+                    core.history.add(&text, "error", &label, tools, detail);
                     return Err(e);
                 }
             }

@@ -37,12 +37,14 @@ impl History {
     }
 
     /// Records one run. `kind` is command | agent | error; `tools` are the agent's steps.
-    /// `usage` is the agent run's `{tokens, cost}`, or null.
-    pub fn add(&self, input: &str, kind: &str, message: &str, tools: Vec<String>, usage: Value) {
+    /// `extra` is merged in: the agent run's `{"usage": …}`, or an error's `{"detail": …}`.
+    pub fn add(&self, input: &str, kind: &str, message: &str, tools: Vec<String>, extra: Value) {
         let at = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
         let mut e = json!({"at": at, "input": input, "kind": kind, "message": message, "tools": tools});
-        if !usage.is_null() {
-            e["usage"] = usage;
+        if let Some(o) = extra.as_object() {
+            for (k, v) in o {
+                e[k] = v.clone();
+            }
         }
         let mut g = self.entries.lock().unwrap();
         let entries = g.get_or_insert_with(|| self.load());
@@ -81,7 +83,7 @@ mod tests {
         let _ = std::fs::remove_file(&p);
         let h = History::at(p.clone());
         h.add("next", "command", "Next", vec![], Value::Null);
-        h.add("make a playlist", "agent", "Done", vec!["search".into()], json!({"tokens": 5, "cost": 0.01}));
+        h.add("make a playlist", "agent", "Done", vec!["search".into()], json!({"usage": {"tokens": 5, "cost": 0.01}}));
         let again = History::at(p.clone()).recent(10);
         std::fs::remove_file(&p).unwrap();
         assert_eq!(again.len(), 2);

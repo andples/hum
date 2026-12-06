@@ -23,6 +23,11 @@ HUM_TEST_SOCKET=~/.local/state/hum/hum.sock swift test   # plus a test against t
   unless it's the agent suggestion. ↑↓ move, Tab takes the selected text, Return runs the
   selection when it's complete or the typed text otherwise, Esc closes. Skills appear by name as you
   type (`play al…` → `play album`) with their inputs; `/` lists them all. The footer shows now playing (polls `status` every 2 s while open).
+- **Params:** Return on `vol` or `seek` opens a slider. ←→ (or ↑↓) adjust, speeding up while held;
+  typing a number (or m:ss) sets it, a click or drag works too, Return sets it, Esc puts it back.
+  Volume follows the slider live. `shuffle`, `repeat` and `device` open a list. The daemon
+  describes each (`param` on the completion), so new ones need no app change.
+- **Errors:** the short label from the daemon; Tab shows the full text.
 - **History:** with nothing typed, the bar lists recent runs (`history`). ↑↓ select one and show
   its full reply and steps; Return runs it again; Tab puts it in the input.
 - **Placement:** as Sol's `PanelManager`: 700 wide, centred, top edge 30% of the visible height

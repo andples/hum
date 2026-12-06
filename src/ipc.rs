@@ -30,7 +30,9 @@ pub async fn request(mut stream: UnixStream, method: &str, params: Value, on_eve
         if v["ok"] == true {
             return Ok(v["result"].clone());
         }
-        bail!("{}", v["error"].as_str().unwrap_or("daemon error"));
+        // The full text, when the daemon sent one; the CLI prints its own summary.
+        let text = v["detail"].as_str().or(v["error"].as_str()).unwrap_or("daemon error");
+        bail!("{text}");
     }
     Err(anyhow!("daemon closed the connection"))
 }

@@ -68,6 +68,26 @@ enum Snapshot {
                          working: false)
         long.state = model.state
         write(BarView(model: long), to: dir + "/bar-long.png")
+        let vol = BarModel(client: client)
+        vol.state = model.state
+        vol.openEditor(Param(type: "range", title: "Volume", min: 0, max: 100, step: 1, value: 40, command: "vol {}", live: true))
+        write(BarView(model: vol), to: dir + "/edit-volume.png")
+        let seek = BarModel(client: client)
+        seek.state = model.state
+        seek.openEditor(Param(type: "range", title: "Seek", min: 0, max: 185, step: 1, value: 83, format: "time", command: "seek {}"))
+        write(BarView(model: seek), to: dir + "/edit-seek.png")
+        let rep = BarModel(client: client)
+        rep.state = model.state
+        rep.openEditor(Param(type: "choice", title: "Repeat", options: [.init(label: "Off", command: "repeat off"),
+            .init(label: "Album or playlist", command: "repeat context"), .init(label: "Track", command: "repeat track")], current: 0))
+        rep.editor?.choice = 1
+        write(BarView(model: rep), to: dir + "/edit-repeat.png")
+        let err = BarModel(client: client)
+        err.state = model.state
+        err.run = .init(input: "vol", message: "Agent request failed (400)", failed: true, working: false,
+                        detail: "Anthropic API 400: tools.20.advisor_20260301.max_tokens: Input should be greater than or equal to 1024",
+                        showDetail: true)
+        write(BarView(model: err), to: dir + "/error.png")
         let use = BarModel(client: client)
         use.run = .init(input: "usage", message: "         cost      in    out  calls\n24h     $0.31   92.4k   1.2k     11\n7d      $1.84  611.0k   8.4k     64\n30d     $3.02    1.02M  14.1k    113\nall     $3.02    1.02M  14.1k    113",
                         working: false, mono: true)

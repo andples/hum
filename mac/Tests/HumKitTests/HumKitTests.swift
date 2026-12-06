@@ -97,4 +97,45 @@ final class ClientTests: XCTestCase {
         XCTAssertNotNil((ra as? [String: Any])?["items"])
         XCTAssertNotNil((rb as? [String: Any])?["bindings"])
     }
+
+    func testParamParseFormatClamp() {
+        let seek = Param(type: "range", title: "Seek", min: 0, max: 200, step: 1, value: 10, format: "time", command: "seek {}")
+        XCTAssertEqual(seek.parse("1:05"), 65)
+        XCTAssertEqual(seek.parse("65"), 65)
+        XCTAssertNil(seek.parse("1:75"))
+        XCTAssertEqual(seek.format(65), "1:05")
+        XCTAssertEqual(seek.command(for: 500), "seek 200")
+        let vol = Param(type: "range", title: "Volume", min: 0, max: 100, command: "vol {}", live: true)
+        XCTAssertEqual(vol.parse("4o"), nil)
+        XCTAssertEqual(vol.command(for: -3), "vol 0")
+        XCTAssertEqual(vol.format(40.4), "40")
+    }
+
+    func testAcceleratorGrowsOnRepeatsAndResets() {
+        var a = Accelerator()
+        let steps = (0..<16).map { a.multiplier(at: Double($0) * 0.05) }
+        XCTAssertEqual(Array(steps.prefix(3)), [1, 1, 1])
+        XCTAssertEqual(steps[3], 2)
+        XCTAssertEqual(steps[7], 5)
+        XCTAssertEqual(steps[15], 10)
+        XCTAssertEqual(a.multiplier(at: 10), 1)
+    }
+
+    func testOutcomeIgnoresOtherDataShapes() throws {
+        let devices: [String: Any] = ["kind": "command", "message": "hum, iPhone", "data": [["name": "hum"]]]
+        let o = try Decode.value(devices, as: Outcome.self)
+        XCTAssertEqual(o.message, "hum, iPhone")
+        XCTAssertNil(o.usage)
+        let agent: [String: Any] = ["kind": "agent", "message": "ok", "data": ["usage": ["tokens": 10, "cost": 0.01]]]
+        XCTAssertEqual(try Decode.value(agent, as: Outcome.self).usage?.tokens, 10)
+    }
+
+    func testCompletionDecodesParam() throws {
+        let raw: [String: Any] = ["label": "vol", "detail": "", "kind": "verb", "replace": "vol ", "run": false,
+                                  "param": ["type": "range", "title": "Volume", "min": 0, "max": 100, "value": 40,
+                                            "command": "vol {}", "live": true]]
+        let c = try Decode.value(raw, as: Completion.self)
+        XCTAssertEqual(c.param?.value, 40)
+        XCTAssertEqual(c.param?.live, true)
+    }
 }

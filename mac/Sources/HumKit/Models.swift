@@ -7,9 +7,12 @@ public struct Completion: Decodable, Equatable, Sendable {
     public let kind: String
     public let replace: String
     public let run: Bool
+    /// The verb's argument, when the bar can edit it in place (slider, list).
+    public let param: Param?
 
-    public init(label: String, detail: String?, kind: String, replace: String, run: Bool) {
+    public init(label: String, detail: String?, kind: String, replace: String, run: Bool, param: Param? = nil) {
         self.label = label; self.detail = detail; self.kind = kind; self.replace = replace; self.run = run
+        self.param = param
     }
 }
 
@@ -34,9 +37,19 @@ public struct Outcome: Decodable, Sendable {
     public struct Data: Decodable, Sendable { public let usage: RunUsage? }
     public let kind: String
     public let message: String
+    /// Only an agent run's `{"usage": …}` is read; other shapes (`devices` sends a list) are ignored.
     public let data: Data?
 
     public var usage: RunUsage? { data?.usage }
+
+    private enum Keys: String, CodingKey { case kind, message, data }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Keys.self)
+        kind = try c.decode(String.self, forKey: .kind)
+        message = try c.decode(String.self, forKey: .message)
+        data = try? c.decodeIfPresent(Data.self, forKey: .data)
+    }
 }
 
 /// `status`.
@@ -84,10 +97,13 @@ public struct HistoryEntry: Decodable, Equatable, Sendable {
     public let message: String
     public let tools: [String]?
     public let usage: RunUsage?
+    /// An error's full text, when `message` is its short label.
+    public let detail: String?
 
     public init(at: Int, input: String, kind: String, message: String, tools: [String]?, usage: RunUsage? = nil) {
         self.at = at; self.input = input; self.kind = kind; self.message = message; self.tools = tools
         self.usage = usage
+        self.detail = nil
     }
 }
 

@@ -1,0 +1,118 @@
+# Writing skills
+
+A skill is a prompt for hum's agent saved under a name, with inputs. You run it by typing its
+name and the inputs: `play album damn shuffle`. This page covers everything a skill can rely
+on. `contrib/skills/` has 17 examples, from one line to a page.
+
+## The file
+
+One Markdown file per skill in `~/.config/hum/skills/` (or `$HUM_CONFIG_DIR/skills/`):
+
+```markdown
+---
+description: Play an album
+args: (album) [repeat] [shuffle]
+---
+Find the album the user names (search; prefer the original studio release over deluxe or
+live versions unless they say otherwise) and play it from the first track.
+If they asked for repeat, set repeat to the album (context); otherwise turn repeat off.
+If they asked for shuffle, turn shuffle on; otherwise turn it off.
+```
+
+- **Name.** The file name with `_` and `-` read as spaces: `play_album.md` is `play album`.
+  Use letters, digits, spaces, `_` and `-`. Typing is case-insensitive.
+- **`description`.** One line. The bar shows it for skills with no inputs.
+- **`args`.** The inputs, in order: `(name)` is required and `[name]` is optional. The bar
+  shows them as you type. A skill with a required input refuses to run with nothing typed.
+- **Body.** Everything after the second `---`. `{{input}}` in the body is replaced with what
+  the user typed after the name.
+- Files are read every time a skill runs. Saving the file is enough; there's nothing to
+  reload.
+
+## What the agent receives
+
+`play album damn shuffle` sends this as the user's message:
+
+```text
+[today 2026-12-07]
+The user ran the skill “play album”.
+
+<the body>
+
+Inputs, in order ((x) required, [x] optional): (album) [repeat] [shuffle]
+What the user typed after “play album”: "damn shuffle"
+Map that text onto the inputs. An optional input that isn't mentioned is off or unset.
+```
+
+The inputs are only text. The model decides which words are the album and which are flags.
+So inputs can be loose (`[length]` can be "an hour" or "20 songs"), and the body should say
+what the default is when an input is missing.
+
+The agent's system prompt applies too (`src/agent.rs`, `SYSTEM`). Unless the body says
+otherwise:
+
+- it replies with one short plain-text line;
+- new playlists are private;
+- it never removes, unlikes or unfollows anything unless asked.
+
+A skill can override any of these. Say "Reply in up to eight short lines" for a longer
+answer. For removal, write the skill so that running it is the explicit request, and name
+exactly what may be removed (see `clean_up.md` and `on_repeat.md`).
+
+## Tools the agent can use
+
+`hum tools` prints the current list with descriptions. Naming tools in the body makes the
+agent's path shorter and cheaper:
+
+| Tool | For |
+|---|---|
+| `now_playing`, `get_queue`, `devices` | what's happening now |
+| `search` | the catalogue; supports `artist:`, `album:`, `track:`, `year:1990-1999`, `genre:` |
+| `artist_albums`, `album_tracks` | discographies, track lists |
+| `top_items` | most-played tracks or artists: `short_term` ≈ 4 weeks, `medium_term` ≈ 6 months, `long_term` ≈ a year |
+| `recently_played` | the last 50 plays |
+| `liked_tracks` | Liked Songs, newest first, with `added_at` |
+| `my_playlists`, `playlist_tracks` | the user's playlists (only ones they own or collaborate on can be read) |
+| `create_playlist`, `edit_playlist`, `add_to_playlist`, `remove_from_playlist` | playlists; `album_uris` adds whole albums in order |
+| `play`, `control`, `queue`, `transfer_playback` | playback |
+| `library` | like/save/follow, unlike, check |
+
+## What Spotify won't give you
+
+These rules come from Spotify's Development Mode (Feb 2026). Write skills around them:
+
+- **No recommendations, related artists, tempo, energy or popularity.** For "similar" music
+  or energy curves, tell the agent to use its own knowledge and to check each song exists
+  with `search` (see `more_like_this.md` and `dj_set.md`).
+- **No artist top tracks.** Search tracks with `artist:"Name"`; results come roughly in
+  popularity order.
+- **Spotify-made playlists can't be read.** That includes Wrapped, Daily Mix, Discover Weekly
+  and other people's playlists.
+- **No per-year listening history.** `top_items long_term` is the last year or so.
+
+## Cost and the advisor
+
+The agent runs on `claude-haiku-5-5` and can consult `claude-opus-5-5` once per request
+(`agent.advisor`). The system prompt tells it to consult on requests that need judgment or
+many steps. A skill can push either way: "Consult the advisor before choosing" or "This is
+simple; don't consult the advisor". Each run's tokens and cost show under its reply in the
+bar, and `usage` totals them.
+
+## Naming and conflicts
+
+A skill wins over a fixed command that starts with the same words. A skill named `play`
+would take over `play <name>`, so pick names that read as their own phrase (`play album`,
+`deep cuts`). The longest matching name wins, so `play album` and `play artist` can
+coexist.
+
+## Trying one
+
+```sh
+hum skills                         # is it listed, with the inputs you meant?
+hum play album damn shuffle        # run it from a terminal; steps print as they happen
+hum history -n 1                   # what it replied, and its steps
+hum usage                          # what it cost
+```
+
+In the command bar, the skill shows up as you type its name. Once the name is complete, its
+inputs show next to it.

@@ -24,14 +24,17 @@ an error.
 → {"id": 1, "method": "run", "params": {"input": "next"}}
 ← {"id": 1, "event": {...}}                    zero or more, only for agent work
 ← {"id": 1, "ok": true, "result": {...}}       exactly one, last
-← {"id": 1, "ok": false, "error": "nothing is playing"}
+← {"id": 1, "ok": false, "error": "Agent request failed (400)", "detail": "Anthropic API 400: …"}
 ```
 
 - `id` is any JSON value. It is echoed back, so use unique ids per connection.
 - Requests on one connection run **concurrently**, and replies can arrive out of order.
   Match them by `id`. This lets a slow agent `run` and fast `complete` calls share one
   connection.
-- `error` is a short, human-readable string, safe to show as-is.
+- `error` is a short label, safe to show as-is ("Nothing playing", "Agent request failed
+  (400)", "Spotify refused (403)"). When the full text differs, it's in `detail`; show it on
+  request. `src/errors.rs` makes the labels. History records the label as `message` and the
+  full text as `detail`.
 - Keep one connection open for the app's lifetime and reconnect if it drops, e.g. after a
   daemon restart.
 
@@ -55,7 +58,9 @@ an error.
 
 ### `run`
 
-This is the main entry point for hotkeys, the command bar and voice transcripts. Routing:
+This is the main entry point for hotkeys, the command bar and voice transcripts. Params:
+`{"input": "…"}`, plus `"record": false` to keep the run out of history (a live volume
+slider sends one per step). Routing:
 
 1. A leading alias word is expanded from `[aliases]`.
 2. Input that starts with a skill's name runs that skill (below): `play album damn shuffle`.
@@ -101,7 +106,8 @@ Spotify search.
   "detail": "Kendrick Lamar",
   "kind": "verb|track|album|artist|playlist|device|option|alias|agent|skill",
   "replace": "play spotify:track:7KXjTSCq5nL1LoYtL7XAwS",
-  "run": true
+  "run": true,
+  "param": <optional, see Params>
 }
 ```
 
@@ -217,9 +223,40 @@ cached tokens too.
 | `devices`, `status` / `now` | info |
 | `usage` / `cost` / `tokens` | agent token use and cost (a `report`) |
 
-`play <free text>` is not a fixed command, so it goes to the agent. A playlist or device
-name that matches nothing also goes to the agent. One that matches several fails with
-`which one: A, B`.
+Bare `vol` and `seek` report the current value (`data: {"value": 40}`). `queue`, `playlist`,
+`device` and `add` without an argument fail with "<verb> needs …" rather than going to the
+agent.
+
+`play <name>` and `queue <name>` search and play Spotify's clear top match (your own
+playlist with that exact name, then the top artist, album or track whose name is exactly
+what was typed, else a track or album containing every typed word). With no clear match the
+input goes to the agent. A playlist or device name that matches nothing also goes to the
+agent. One that matches several fails with `which one: A, B`.
+
+### Params
+
+Verb completions for `vol`, `seek`, `shuffle`, `repeat` and `device` carry `param`, so a front
+end can edit the argument in place instead of having it typed:
+
+```json
+{"type": "range", "title": "Volume", "min": 0, "max": 100, "step": 1, "value": 40,
+ "command": "vol {}", "live": true}
+{"type": "range", "title": "Seek", "min": 0, "max": 185, "step": 1, "value": 83,
+ "format": "time", "command": "seek {}", "live": false}
+{"type": "choice", "title": "Repeat", "current": 0,
+ "options": [{"label": "Off", "command": "repeat off"}, …]}
+```
+
+- A range runs `command` with `{}` replaced by the integer value. With `live`, send it while
+  adjusting (with `"record": false`), then once more without it on confirm. `format: "time"`
+  means show and read `m:ss`.
+- A choice runs the chosen option's `command`. `current` is the index of the present value,
+  or null.
+- `param` is absent when the value can't be known: `seek` with nothing playing, `vol` on a
+  device without volume control, `device` with no devices.
+
+The Mac app opens the editor on Return: a slider with arrow-key acceleration and typed values,
+or a list.
 
 When nothing is playing anywhere, player commands wake the device named in
 `spotify.device` first.

@@ -6,7 +6,16 @@ import SwiftUI
 /// With nothing typed it shows the history; a run started here shows its result in place.
 @MainActor
 final class BarModel: ObservableObject {
-    enum Mode { case input, history, result }
+    enum Mode { case input, history, result, editor }
+
+    /// A verb's argument being edited in place: a slider or a list (`Completion.param`).
+    struct Editor {
+        var param: Param
+        var value: Double
+        let original: Double
+        var choice: Int
+        var accel = Accelerator()
+    }
 
     /// A run started from the bar (or voice), shown until something new is typed.
     struct Run: Equatable {
@@ -18,6 +27,9 @@ final class BarModel: ObservableObject {
         var usage: RunUsage?
         /// A table (`usage`): monospaced.
         var mono = false
+        /// An error's full text, behind Tab.
+        var detail: String?
+        var showDetail = false
     }
 
     @Published var text = "" { didSet { if text != oldValue { textChanged() } } }
@@ -27,6 +39,10 @@ final class BarModel: ObservableObject {
     @Published var history: [HistoryEntry] = [] { didSet { bump() } }
     @Published var historySel: Int? { didSet { bump() } }
     @Published var run: Run? { didSet { bump() } }
+    @Published var editor: Editor? { didSet { if (editor == nil) != (oldValue == nil) { bump() } } }
+    /// Live slider updates: one in flight, the latest value waits.
+    private var liveBusy = false
+    private var livePending: Double?
     @Published var state: PlayerState?
     @Published var stateAt = Date()
     /// Bumped to move the caret to the end after replacing the text.
@@ -53,6 +69,7 @@ final class BarModel: ObservableObject {
     init(client: HumClient) { self.client = client }
 
     var mode: Mode {
+        if editor != nil { return .editor }
         if listening { return .input }
         let empty = text.trimmingCharacters(in: .whitespaces).isEmpty
         if empty, run != nil { return .result }
@@ -71,6 +88,7 @@ final class BarModel: ObservableObject {
         selected = nil
         historySel = nil
         run = nil
+        editor = nil
         listening = false
         loadHistory()
     }
@@ -89,6 +107,7 @@ final class BarModel: ObservableObject {
         debounce?.cancel()
         bump()
         guard !listening else { return }
+        if editor != nil { editorTyped(); return }
         let input = text
         if !input.isEmpty { run = nil; historySel = nil }
         if input.trimmingCharacters(in: .whitespaces).isEmpty || input.hasPrefix("?") {
@@ -128,11 +147,18 @@ final class BarModel: ObservableObject {
             selected = ((selected ?? (delta > 0 ? -1 : items.count)) + delta + items.count) % items.count
         case .result:
             break
+        case .editor:
+            editorStep(delta)
         }
     }
 
     /// Tab, or a click: take the item's text; run it if it's complete.
     func accept(_ index: Int? = nil, runIfReady: Bool) {
+        if mode == .result {
+            if run?.detail != nil { run?.showDetail.toggle() }
+            return
+        }
+        if mode == .editor { return }
         if mode == .history {
             guard let i = index ?? historySel, shownHistory.indices.contains(i) else { return }
             if runIfReady { start(shownHistory[i].input) } else { text = shownHistory[i].input; caretToken += 1 }
@@ -140,6 +166,10 @@ final class BarModel: ObservableObject {
         }
         guard let i = index ?? selected ?? (items.isEmpty ? nil : 0), items.indices.contains(i) else { return }
         let item = items[i]
+        if runIfReady, let p = item.param {
+            openEditor(p)
+            return
+        }
         if item.run && runIfReady {
             start(item.kind == "agent" ? text : item.replace)
             return
@@ -150,6 +180,7 @@ final class BarModel: ObservableObject {
 
     /// Return.
     func enter() {
+        if mode == .editor { editorCommit(); return }
         if mode == .history { accept(runIfReady: true); return }
         let input = text.trimmingCharacters(in: .whitespaces)
         guard !input.isEmpty else { return }
@@ -193,6 +224,7 @@ final class BarModel: ObservableObject {
                     }
                 case .failure(let error):
                     if current {
+                        self.run?.detail = (error as? HumClient.Failure)?.detail
                         self.run?.message = "\(error)"
                         self.run?.failed = true
                         self.run?.working = false
@@ -202,6 +234,97 @@ final class BarModel: ObservableObject {
             }
         }
     }
+}
+
+extension BarModel {
+    func openEditor(_ p: Param) {
+        debounce?.cancel()
+        let v = p.value ?? p.lower
+        items = []
+        editor = Editor(param: p, value: v, original: v, choice: p.current ?? 0)
+        text = ""
+    }
+
+    /// Arrows. Ranges speed up while the key repeats; lists wrap.
+    func editorStep(_ delta: Int) {
+        guard var e = editor else { return }
+        if e.param.isRange {
+            let m = e.accel.multiplier(at: ProcessInfo.processInfo.systemUptime)
+            e.value = e.param.clamp(e.value + Double(delta) * (e.param.step ?? 1) * m)
+            editor = e
+            text = ""
+            sendLive()
+        } else if let n = e.param.options?.count, n > 0 {
+            e.choice = (e.choice + delta + n) % n
+            editor = e
+        }
+    }
+
+    /// Clicking or dragging on the slider.
+    func editorSet(_ v: Double) {
+        guard var e = editor, e.param.isRange else { return }
+        e.value = e.param.clamp(v)
+        editor = e
+        text = ""
+        sendLive()
+    }
+
+    /// Typing: a number (or m:ss) sets a range; letters pick the first matching list item.
+    func editorTyped() {
+        guard var e = editor else { return }
+        let t = text.trimmingCharacters(in: .whitespaces)
+        guard !t.isEmpty else { return }
+        if e.param.isRange {
+            guard let v = e.param.parse(t) else { return }
+            e.value = e.param.clamp(v)
+            editor = e
+            sendLive()
+        } else if let i = e.param.options?.firstIndex(where: { $0.label.lowercased().hasPrefix(t.lowercased()) }) {
+            e.choice = i
+            editor = e
+        }
+    }
+
+    /// Return: run the chosen value as an ordinary command (recorded, toast, bar closes).
+    func editorCommit() {
+        guard let e = editor else { return }
+        let cmd = e.param.isRange ? e.param.command(for: e.value) : e.param.options?[safe: e.choice]?.command
+        editor = nil
+        text = ""
+        if let cmd { start(cmd) }
+    }
+
+    /// Esc: put a live value back and return to the input.
+    func editorCancel() {
+        guard let e = editor else { return }
+        editor = nil
+        text = ""
+        if e.param.live == true, e.value != e.original, let cmd = e.param.command(for: e.original) {
+            client.send("run", ["input": cmd, "record": false], onEvent: nil) { _ in }
+        }
+    }
+
+    /// Volume follows the slider: absolute values, unrecorded, never more than one in flight.
+    private func sendLive() {
+        guard let e = editor, e.param.live == true else { return }
+        if liveBusy { livePending = e.value; return }
+        guard let cmd = e.param.command(for: e.value) else { return }
+        liveBusy = true
+        client.send("run", ["input": cmd, "record": false], onEvent: nil) { _ in
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.liveBusy = false
+                if self.livePending != nil {
+                    self.livePending = nil
+                    self.sendLive()
+                }
+            }
+        }
+    }
+}
+
+extension Array {
+    subscript(safe i: Int) -> Element? { indices.contains(i) ? self[i] : nil }
 }
 
 private struct CompletionList: Decodable { let items: [Completion] }
@@ -354,7 +477,12 @@ struct BarView: View {
         case .history:
             return model.historySel == nil ? [] : [("Edit", ["⇥"], false), ("Run", ["↩"], true)]
         case .result:
-            return [("Close", ["esc"], false)]
+            guard let r = model.run else { return [] }
+            let details: [(String, [String], Bool)] = r.detail == nil ? [] : [(r.showDetail ? "Hide details" : "Details", ["⇥"], false)]
+            return details + [("Close", ["esc"], false)]
+        case .editor:
+            let range = model.editor?.param.isRange ?? true
+            return [(range ? "Adjust" : "Select", range ? ["←", "→"] : ["↑", "↓"], false), ("Set", ["↩"], true)]
         }
     }
 
@@ -400,7 +528,19 @@ struct BarMiddle: View {
                         let e = model.shownHistory[i]
                         rule(c)
                         Output(steps: e.tools ?? [], message: e.message, failed: e.kind == "error",
-                               working: false, usage: e.usage, mono: e.kind == "report", colors: c)
+                               working: false, usage: e.usage, mono: e.kind == "report", detail: e.detail, colors: c)
+                    }
+                }
+            case .editor:
+                if let e = model.editor {
+                    rule(c)
+                    if e.param.isRange {
+                        RangeEditor(editor: e, colors: c) { model.editorSet($0) }
+                    } else {
+                        ChoiceEditor(editor: e, colors: c) { i in
+                            model.editor?.choice = i
+                            model.editorCommit()
+                        }
                     }
                 }
             case .result:
@@ -414,7 +554,7 @@ struct BarMiddle: View {
                     .padding(.horizontal, 18)
                     .padding(.top, 10)
                     Output(steps: r.steps, message: r.message, failed: r.failed, working: r.working,
-                           usage: r.usage, mono: r.mono, colors: c)
+                           usage: r.usage, mono: r.mono, detail: r.showDetail ? r.detail : nil, colors: c)
                 }
             }
 
@@ -520,6 +660,8 @@ private struct Output: View {
     let working: Bool
     var usage: RunUsage? = nil
     var mono = false
+    /// An error's full text, under its label.
+    var detail: String? = nil
     let colors: Colors
 
     var body: some View {
@@ -549,6 +691,14 @@ private struct Output: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            if let detail {
+                Text(detail)
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .foregroundStyle(Color(colors.muted))
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if let usage {
                 Text(usage.label)
                     .font(.system(size: 11).monospacedDigit())
@@ -569,6 +719,78 @@ private struct SelectionPill: View {
     var body: some View {
         RoundedRectangle(cornerRadius: 10, style: .continuous)
             .fill(selected ? Color(colors.pill) : .clear)
+    }
+}
+
+/// A slider for a range param: the value large, a track to click or drag.
+private struct RangeEditor: View {
+    let editor: BarModel.Editor
+    let colors: Colors
+    let set: (Double) -> Void
+
+    var body: some View {
+        let p = editor.param
+        let span = max(1, p.upper - p.lower)
+        let frac = (editor.value - p.lower) / span
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .firstTextBaseline) {
+                Spacer()
+                Text(p.format(editor.value))
+                    .font(.system(size: 30, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(Color(colors.foreground))
+                if p.format == "time" {
+                    Text("/ \(p.format(p.upper))").font(.system(size: 14).monospacedDigit()).foregroundStyle(Color(colors.muted))
+                }
+            }
+            GeometryReader { g in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color(colors.muted).opacity(0.25)).frame(height: 6)
+                    Capsule().fill(Color(colors.accent)).frame(width: max(6, g.size.width * frac), height: 6)
+                    Circle().fill(Color(colors.foreground))
+                        .frame(width: 16, height: 16)
+                        .offset(x: (g.size.width - 16) * frac)
+                }
+                .frame(height: 20)
+                .contentShape(Rectangle())
+                .gesture(DragGesture(minimumDistance: 0).onChanged { v in
+                    let f = min(1, max(0, v.location.x / g.size.width))
+                    set(p.lower + f * span)
+                })
+            }
+            .frame(height: 20)
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 16)
+    }
+}
+
+/// A list for a choice param; the current value is ticked.
+private struct ChoiceEditor: View {
+    let editor: BarModel.Editor
+    let colors: Colors
+    let pick: (Int) -> Void
+
+    var body: some View {
+        VStack(spacing: 2) {
+            ForEach(Array((editor.param.options ?? []).enumerated()), id: \.offset) { i, o in
+                let selected = i == editor.choice
+                HStack(spacing: 10) {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Color(colors.foreground))
+                        .opacity(i == editor.param.current ? 1 : 0)
+                        .frame(width: 18)
+                    Text(o.label).font(.system(size: 15)).foregroundStyle(Color(colors.foreground))
+                    Spacer()
+                }
+                .padding(.horizontal, 14)
+                .frame(height: 40)
+                .background(SelectionPill(selected: selected, colors: colors))
+                .contentShape(Rectangle())
+                .onTapGesture { pick(i) }
+            }
+        }
+        .padding(6)
     }
 }
 
@@ -653,6 +875,12 @@ private struct InputField: NSViewRepresentable {
     func updateNSView(_ f: NSTextField, context: Context) {
         f.textColor = colors.foreground
         f.isEditable = !model.listening
+        // While editing a param, the field takes a typed value; the param's name is the hint.
+        let hint = model.editor?.param.title ?? ""
+        if f.placeholderAttributedString?.string != hint {
+            f.placeholderAttributedString = NSAttributedString(string: hint, attributes: [
+                .foregroundColor: colors.muted, .font: NSFont.systemFont(ofSize: 20)])
+        }
         if f.stringValue != model.text { f.stringValue = model.text }
         if context.coordinator.caret != model.caretToken {
             context.coordinator.caret = model.caretToken
@@ -678,6 +906,20 @@ private struct InputField: NSViewRepresentable {
         }
 
         func control(_ control: NSControl, textView: NSTextView, doCommandBy sel: Selector) -> Bool {
+            if let e = model.editor {
+                let range = e.param.isRange
+                switch sel {
+                case #selector(NSResponder.moveLeft(_:)): model.editorStep(-1)
+                case #selector(NSResponder.moveRight(_:)): model.editorStep(1)
+                case #selector(NSResponder.moveUp(_:)): model.editorStep(range ? 1 : -1)
+                case #selector(NSResponder.moveDown(_:)): model.editorStep(range ? -1 : 1)
+                case #selector(NSResponder.insertNewline(_:)): model.editorCommit()
+                case #selector(NSResponder.cancelOperation(_:)): model.editorCancel()
+                case #selector(NSResponder.insertTab(_:)): break
+                default: return false
+                }
+                return true
+            }
             switch sel {
             case #selector(NSResponder.moveUp(_:)): model.move(-1)
             case #selector(NSResponder.moveDown(_:)): model.move(1)

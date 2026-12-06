@@ -4,9 +4,11 @@ import Foundation
 /// One long-lived connection; replies are matched by id, so requests run concurrently.
 /// The connection is opened lazily and re-opened after the daemon goes away.
 public final class HumClient: @unchecked Sendable {
+    /// A daemon error: a short label, and the full text when they differ.
     public struct Failure: Error, CustomStringConvertible {
         public let description: String
-        public init(_ d: String) { description = d }
+        public let detail: String?
+        public init(_ d: String, detail: String? = nil) { description = d; self.detail = detail }
     }
 
     public let socketPath: String
@@ -168,7 +170,7 @@ public final class HumClient: @unchecked Sendable {
         if (obj["ok"] as? Bool) == true {
             p.done(.success(obj["result"] ?? NSNull()))
         } else {
-            p.done(.failure(Failure((obj["error"] as? String) ?? "error")))
+            p.done(.failure(Failure((obj["error"] as? String) ?? "error", detail: obj["detail"] as? String)))
         }
     }
 }

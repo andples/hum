@@ -42,6 +42,10 @@ pub enum Cmd {
     Devices,
     Status,
     Usage,
+    /// Bare `vol` / `seek`: report the current value.
+    Show(&'static str),
+    /// A verb typed without the argument it needs: `playlist`, `queue`, `device`.
+    Needs(&'static str, &'static str),
     Ask(String),
 }
 
@@ -124,7 +128,12 @@ pub fn parse(input: &str) -> Option<Cmd> {
         ("repeat", "off" | "none" | "no") => Cmd::Repeat(Some("off")),
         ("repeat", "track" | "one" | "song") => Cmd::Repeat(Some("track")),
         ("repeat", "context" | "all" | "on" | "playlist" | "album") => Cmd::Repeat(Some("context")),
-        ("vol" | "volume", "") => return None,
+        ("vol" | "volume", "") => Cmd::Show("volume"),
+        ("seek", "") => Cmd::Show("position"),
+        ("queue", "") => Cmd::Needs("queue", "a song"),
+        ("playlist", "") => Cmd::Needs("playlist", "a name"),
+        ("device", "") => Cmd::Needs("device", "a name"),
+        ("add" | "remove", "") => Cmd::Needs("add to / remove from", "a playlist"),
         ("vol" | "volume", a) => Cmd::Volume(parse_adj(a, false)?),
         ("mute", "") => Cmd::Volume(Adj::Abs(0)),
         ("seek", a) if !a.is_empty() => Cmd::Seek(parse_adj(a, true)?),
@@ -313,6 +322,17 @@ pub async fn execute(core: &Core, cmd: Cmd) -> Result<Outcome> {
             }
             _ => Outcome::cmd("Nothing playing"),
         },
+        Cmd::Show(what) => {
+            let st = state_or_err(core).await?;
+            if what == "volume" {
+                let v = st["device"]["volume_percent"].as_i64().ok_or_else(|| anyhow!("this device has no volume control"))?;
+                Outcome { kind: "command", message: format!("Volume {v}"), data: json!({"value": v}) }
+            } else {
+                let p = st["progress_ms"].as_i64().unwrap_or(0) / 1000;
+                Outcome { kind: "command", message: format!("At {}:{:02}", p / 60, p % 60), data: json!({"value": p}) }
+            }
+        }
+        Cmd::Needs(verb, what) => bail!("{verb} needs {what}"),
         Cmd::Usage => {
             let s = core.usage.summary();
             Outcome { kind: "report", message: crate::usage::report(&s), data: s }
@@ -509,6 +529,9 @@ pub struct Completion {
     pub replace: String,
     /// True when `replace` is a complete command worth running straight away.
     pub run: bool,
+    /// The verb's argument, for an editor in the front end (see PROTOCOL.md, Params).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub param: Option<Value>,
 }
 
 pub async fn complete(core: &Core, input: &str) -> Result<Vec<Completion>> {
@@ -525,7 +548,7 @@ pub async fn complete(core: &Core, input: &str) -> Result<Vec<Completion>> {
             detail: if s.args.is_empty() { s.description.clone() } else { s.args.clone() },
             kind: "skill",
             replace: if bare { format!("{} ", raw.trim()) } else { raw.trim().to_string() },
-            run: !bare,
+            run: !bare, param: None
         }]);
     }
     // Skills whose name starts with what's typed come first; `/` lists them all.
@@ -556,7 +579,7 @@ fn skill_row(s: crate::skills::Skill) -> Completion {
         detail: if takes { s.args.clone() } else { s.description.clone() },
         kind: "skill",
         replace: if takes { format!("{} ", s.name) } else { s.name.clone() },
-        run: !takes,
+        run: !takes, param: None
     }
 }
 
@@ -576,17 +599,18 @@ async fn complete_fixed(core: &Core, raw: &str) -> Result<Vec<Completion>> {
                     detail: d.to_string(),
                     kind: "verb",
                     replace: if *takes { format!("{v} ") } else { v.to_string() },
-                    run: !takes,
+                    run: !takes, param: None
                 });
             }
         }
         let cfg = core.cfg.read().await;
         for (a, exp) in &cfg.aliases {
             if a.starts_with(q) {
-                out.push(Completion { label: a.clone(), detail: exp.clone(), kind: "alias", replace: a.clone(), run: true });
+                out.push(Completion { label: a.clone(), detail: exp.clone(), kind: "alias", replace: a.clone(), run: true , param: None});
             }
         }
         if !out.is_empty() || q.is_empty() {
+            attach_params(core, &mut out).await;
             return Ok(out);
         }
     }
@@ -632,7 +656,7 @@ async fn complete_fixed(core: &Core, raw: &str) -> Result<Vec<Completion>> {
                     detail: "ask".into(),
                     kind: "agent",
                     replace: format!("? {}", raw.trim()),
-                    run: true,
+                    run: true, param: None
                 });
             }
         }
@@ -661,7 +685,7 @@ async fn complete_fixed(core: &Core, raw: &str) -> Result<Vec<Completion>> {
                         detail: d["type"].as_str().unwrap_or("").into(),
                         kind: "device",
                         replace: format!("device {name}"),
-                        run: true,
+                        run: true, param: None
                     });
                 }
             }
@@ -673,7 +697,7 @@ async fn complete_fixed(core: &Core, raw: &str) -> Result<Vec<Completion>> {
                 _ => &["+", "-", "0", "25", "50", "75", "100"],
             };
             for o in opts.iter().filter(|o| o.starts_with(arg_trim)) {
-                out.push(Completion { label: o.to_string(), detail: String::new(), kind: "option", replace: format!("{verb} {o}"), run: true });
+                out.push(Completion { label: o.to_string(), detail: String::new(), kind: "option", replace: format!("{verb} {o}"), run: true , param: None});
             }
         }
         _ => {}
@@ -684,10 +708,77 @@ async fn complete_fixed(core: &Core, raw: &str) -> Result<Vec<Completion>> {
             detail: "ask".into(),
             kind: "agent",
             replace: format!("? {}", raw.trim()),
-            run: true,
+            run: true, param: None
         });
     }
     Ok(out)
+}
+
+/// Verbs whose argument the front end can edit in place.
+const PARAM_VERBS: &[&str] = &["vol", "seek", "shuffle", "repeat", "device"];
+
+/// Fills `param` on verb rows for `vol`, `seek`, `shuffle`, `repeat` and `device`, from the
+/// player's current state. One Spotify call, and only when such a row is there.
+async fn attach_params(core: &Core, out: &mut [Completion]) {
+    if !out.iter().any(|c| c.kind == "verb" && PARAM_VERBS.contains(&c.label.as_str())) {
+        return;
+    }
+    let st = core.sp.state().await.ok().flatten().unwrap_or(Value::Null);
+    let devices = if out.iter().any(|c| c.label == "device") { core.sp.devices().await.unwrap_or_default() } else { vec![] };
+    for c in out.iter_mut().filter(|c| c.kind == "verb") {
+        c.param = param_for(&c.label, &st, &devices);
+    }
+}
+
+/// The `param` for a verb, given the raw player state and device list. Pure, for tests.
+pub fn param_for(verb: &str, st: &Value, devices: &[Value]) -> Option<Value> {
+    let choice = |title: &str, opts: &[(&str, &str)], current: Option<usize>| {
+        let options: Vec<Value> = opts.iter().map(|(l, c)| json!({"label": l, "command": c})).collect();
+        Some(json!({"type": "choice", "title": title, "options": options, "current": current}))
+    };
+    match verb {
+        "vol" => {
+            let v = st["device"]["volume_percent"].as_i64();
+            if st.is_object() && v.is_none() {
+                return None; // this device has no volume control
+            }
+            Some(json!({"type": "range", "title": "Volume", "min": 0, "max": 100, "step": 1,
+                "value": v.unwrap_or(50), "command": "vol {}", "live": true}))
+        }
+        "seek" => {
+            let d = st["item"]["duration_ms"].as_i64()? / 1000;
+            let p = st["progress_ms"].as_i64().unwrap_or(0) / 1000;
+            Some(json!({"type": "range", "title": "Seek", "min": 0, "max": d, "step": 1, "value": p,
+                "format": "time", "command": "seek {}", "live": false}))
+        }
+        "shuffle" => {
+            let cur = st["shuffle_state"].as_bool().map(|on| if on { 0 } else { 1 });
+            choice("Shuffle", &[("On", "shuffle on"), ("Off", "shuffle off")], cur)
+        }
+        "repeat" => {
+            let cur = match st["repeat_state"].as_str() {
+                Some("off") => Some(0),
+                Some("context") => Some(1),
+                Some("track") => Some(2),
+                _ => None,
+            };
+            choice("Repeat", &[("Off", "repeat off"), ("Album or playlist", "repeat context"), ("Track", "repeat track")], cur)
+        }
+        "device" => {
+            if devices.is_empty() {
+                return None;
+            }
+            let opts: Vec<(String, String)> = devices
+                .iter()
+                .filter_map(|d| d["name"].as_str())
+                .map(|n| (n.to_string(), format!("device {n}")))
+                .collect();
+            let cur = devices.iter().position(|d| d["is_active"] == true);
+            let borrowed: Vec<(&str, &str)> = opts.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+            choice("Device", &borrowed, cur)
+        }
+        _ => None,
+    }
 }
 
 fn item(verb: &str, v: &Value, kind: &'static str, detail: &str) -> Completion {
@@ -696,7 +787,7 @@ fn item(verb: &str, v: &Value, kind: &'static str, detail: &str) -> Completion {
         detail: detail.to_string(),
         kind,
         replace: format!("{verb} {}", v["uri"].as_str().unwrap_or("")),
-        run: true,
+        run: true, param: None
     }
 }
 
@@ -760,7 +851,9 @@ mod tests {
         assert_eq!(parse("play my top song of last year"), Some(Cmd::PlaySearch("my top song of last year".into())));
         assert_eq!(parse("find kendrick's discography"), None);
         assert_eq!(parse("vol loud"), None);
-        assert_eq!(parse("add"), None);
+        assert_eq!(parse("vol"), Some(Cmd::Show("volume")));
+        assert_eq!(parse("queue"), Some(Cmd::Needs("queue", "a song")));
+        assert_eq!(parse("add"), Some(Cmd::Needs("add to / remove from", "a playlist")));
     }
 
     #[test]
@@ -814,6 +907,22 @@ mod tests {
         assert_eq!(uri("pursuit cudi", true).as_deref(), Some("track t1"));
         assert_eq!(uri("gym", false).as_deref(), Some("playlist p1"));
         assert_eq!(uri("my top song of last year", false), None);
+    }
+
+    #[test]
+    fn params() {
+        let st = json!({"device": {"volume_percent": 40}, "progress_ms": 61_000, "item": {"duration_ms": 180_000},
+            "shuffle_state": true, "repeat_state": "track"});
+        let v = param_for("vol", &st, &[]).unwrap();
+        assert_eq!((v["type"].as_str(), v["value"].as_i64(), v["live"].as_bool()), (Some("range"), Some(40), Some(true)));
+        let s = param_for("seek", &st, &[]).unwrap();
+        assert_eq!((s["max"].as_i64(), s["value"].as_i64()), (Some(180), Some(61)));
+        assert_eq!(param_for("shuffle", &st, &[]).unwrap()["current"], 0);
+        assert_eq!(param_for("repeat", &st, &[]).unwrap()["options"][2]["command"], "repeat track");
+        let d = vec![json!({"name": "hum", "is_active": false}), json!({"name": "iPhone", "is_active": true})];
+        assert_eq!(param_for("device", &st, &d).unwrap()["current"], 1);
+        assert!(param_for("seek", &Value::Null, &[]).is_none());
+        assert!(param_for("vol", &json!({"device": {}}), &[]).is_none());
     }
 
     #[test]

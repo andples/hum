@@ -4,6 +4,7 @@ mod commands;
 mod config;
 mod core;
 mod daemon;
+mod errors;
 mod history;
 mod ipc;
 mod keys;
@@ -75,6 +76,8 @@ enum Cmd {
     Reset,
     /// Your skills (`/name` prompts in ~/.config/hum/skills).
     Skills,
+    /// The agent's tools (names and descriptions), for writing skills.
+    Tools,
     /// Recent commands and what came back.
     History {
         #[arg(short = 'n', default_value_t = 20)]
@@ -90,7 +93,13 @@ enum Cmd {
 async fn main() {
     let cli = Cli::parse();
     if let Err(e) = real_main(cli).await {
-        eprintln!("hum: {e:#}");
+        let full = format!("{e:#}");
+        let label = errors::summary(&full);
+        if label == full {
+            eprintln!("hum: {full}");
+        } else {
+            eprintln!("hum: {label}\n  {full}");
+        }
         std::process::exit(1);
     }
 }
@@ -136,6 +145,12 @@ async fn real_main(cli: Cli) -> Result<()> {
         Cmd::Reload => call(json_out, "reload", json!({})).await,
         Cmd::Reset => call(json_out, "reset", json!({})).await,
         Cmd::Skills => call(json_out, "skills", json!({})).await,
+        Cmd::Tools => {
+            for t in tools::definitions() {
+                println!("{:<22}{}", t["name"].as_str().unwrap_or(""), t["description"].as_str().unwrap_or(""));
+            }
+            Ok(())
+        }
         Cmd::History { limit } => call(json_out, "history", json!({"limit": limit})).await,
         Cmd::Config { path } => {
             if path {
