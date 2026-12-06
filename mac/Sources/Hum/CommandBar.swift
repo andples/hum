@@ -118,7 +118,7 @@ final class CommandBar: NSObject, NSWindowDelegate {
         panel.hasShadow = true
         panel.delegate = self
         hosting = NSHostingView(rootView: BarView(model: model))
-        hosting.sizingOptions = []
+        hosting.sizingOptions = [.intrinsicContentSize]
         panel.contentView = hosting
         model.close = { [weak self] in self?.hide() }
     }
@@ -134,7 +134,7 @@ final class CommandBar: NSObject, NSWindowDelegate {
         panel.setFrameOrigin(NSPoint(x: screen.midX - Self.width / 2, y: anchorTop - panel.frame.height))
         let front = NSWorkspace.shared.frontmostApplication
         panel.makeKeyAndOrderFront(nil)
-        debugLog("bar show: key \(panel.isKeyWindow) active \(NSApp.isActive) front \(front?.localizedName ?? "-")")
+        debugLog("bar show: key \(panel.isKeyWindow) active \(NSApp.isActive) front \(front?.localizedName ?? "-") frame \(panel.frame) screen \(panel.screen?.frame ?? .zero) visible \(panel.isVisible) onActiveSpace \(panel.isOnActiveSpace) alpha \(panel.alphaValue) fit \(hosting.fittingSize)")
         if let field = hosting.firstDescendant(of: NSTextField.self) { panel.makeFirstResponder(field) }
         refreshStatus()
         poll?.invalidate()
