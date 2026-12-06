@@ -209,7 +209,7 @@ final class CommandBar: NSObject, NSWindowDelegate {
     private var hosting: NSHostingView<BarView>!
     private var poll: Timer?
     private var anchorTop: CGFloat = 0
-    static let width: CGFloat = 640
+    static let width: CGFloat = 700
 
     var isVisible: Bool { panel.isVisible }
 
@@ -289,17 +289,19 @@ struct BarView: View {
     var body: some View {
         let c = s.colors
         VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                Image(systemName: model.listening ? "waveform" : "magnifyingglass")
-                    .font(.system(size: 18, weight: .medium))
-                    .foregroundStyle(Color(model.listening ? c.accent : c.muted))
-                    .symbolEffect(.variableColor.iterative, isActive: model.listening)
-                    .frame(width: 22)
+            // Sol: a bare input, no icon. The waveform shows only while listening.
+            HStack(spacing: 10) {
+                if model.listening {
+                    Image(systemName: "waveform")
+                        .font(.system(size: 17, weight: .medium))
+                        .foregroundStyle(Color(c.accent))
+                        .symbolEffect(.variableColor.iterative, isActive: true)
+                }
                 InputField(model: model, colors: c)
-                    .frame(height: 30)
+                    .frame(height: 28)
             }
-            .padding(.horizontal, 18)
-            .frame(height: 58)
+            .padding(.horizontal, 20)
+            .frame(height: 56)
 
             switch model.mode {
             case .input:
@@ -348,14 +350,36 @@ struct BarView: View {
             }
 
             rule(c)
-            NowPlaying(state: model.state, at: model.stateAt, colors: c)
-                .padding(.horizontal, 18)
-                .frame(height: 36)
+            HStack(spacing: 16) {
+                NowPlaying(state: model.state, at: model.stateAt, colors: c)
+                ForEach(Array(hints.enumerated()), id: \.offset) { _, h in
+                    KeyHint(label: h.0, keys: h.1, primary: h.2, colors: c)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.leading, 6)
+            .frame(height: 40)
         }
         .frame(width: CommandBar.width)
-        .background(PanelBackground(colors: c, radius: 14))
+        .background(PanelBackground(colors: c, radius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
+            .strokeBorder(Color(c.muted).opacity(0.28), lineWidth: 1))
         .environment(\.colorScheme, c.dark ? .dark : .light)
         .onChange(of: model.layoutToken) { _, _ in DispatchQueue.main.async { (NSApp.delegate as? AppDelegate)?.bar.relayout() } }
+    }
+
+    /// The footer's actions, Sol style: label, keys, and the Return action in the accent colour.
+    private var hints: [(String, [String], Bool)] {
+        switch model.mode {
+        case .input:
+            guard !model.text.trimmingCharacters(in: .whitespaces).isEmpty else { return [] }
+            let ask = model.selected.map { model.items.indices.contains($0) && model.items[$0].kind == "agent" } ?? true
+            return (model.items.isEmpty ? [] : [("Complete", ["⇥"], false)]) + [(ask ? "Ask" : "Run", ["↩"], true)]
+        case .history:
+            return model.historySel == nil ? [] : [("Edit", ["⇥"], false), ("Run", ["↩"], true)]
+        case .result:
+            return [("Close", ["esc"], false)]
+        }
     }
 
     private func rule(_ c: Colors) -> some View {
@@ -372,24 +396,23 @@ private struct Row: View {
         HStack(spacing: 10) {
             Image(systemName: Self.glyph(item.kind))
                 .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(Color(selected ? colors.accent : colors.muted))
+                .foregroundStyle(Color(selected ? colors.foreground : colors.muted))
                 .frame(width: 18)
             Text(item.label)
-                .font(.system(size: 14))
+                .font(.system(size: 15))
                 .foregroundStyle(Color(colors.foreground))
                 .lineLimit(1)
             Spacer(minLength: 12)
             if let d = item.detail, !d.isEmpty {
                 Text(d)
-                    .font(.system(size: 12))
-                    .foregroundStyle(Color(colors.muted))
+                    .font(.system(size: 13))
+                    .foregroundStyle(selected ? Color(colors.foreground).opacity(0.7) : Color(colors.muted))
                     .lineLimit(1)
             }
         }
-        .padding(.horizontal, 12)
-        .frame(height: 32)
-        .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
-            .fill(selected ? Color(colors.selection) : .clear))
+        .padding(.horizontal, 14)
+        .frame(height: 40)
+        .background(SelectionPill(selected: selected, colors: colors))
     }
 
     static func glyph(_ kind: String) -> String {
@@ -417,7 +440,7 @@ private struct HistoryRow: View {
         HStack(spacing: 10) {
             Image(systemName: entry.kind == "agent" ? "sparkles" : entry.kind == "error" ? "exclamationmark.circle" : "command")
                 .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(Color(entry.kind == "error" ? colors.error : selected ? colors.accent : colors.muted))
+                .foregroundStyle(Color(entry.kind == "error" ? colors.error : selected ? colors.foreground : colors.muted))
                 .frame(width: 18)
             Text(entry.input)
                 .font(.system(size: 14))
@@ -426,18 +449,17 @@ private struct HistoryRow: View {
                 .layoutPriority(1)
             Text(entry.message)
                 .font(.system(size: 12))
-                .foregroundStyle(Color(colors.muted))
+                .foregroundStyle(selected ? Color(colors.foreground).opacity(0.7) : Color(colors.muted))
                 .lineLimit(1)
             Spacer(minLength: 8)
             Text(ago(entry.at))
                 .font(.system(size: 11))
                 .monospacedDigit()
-                .foregroundStyle(Color(colors.muted))
+                .foregroundStyle(selected ? Color(colors.foreground).opacity(0.7) : Color(colors.muted))
         }
-        .padding(.horizontal, 12)
-        .frame(height: 32)
-        .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
-            .fill(selected ? Color(colors.selection) : .clear))
+        .padding(.horizontal, 14)
+        .frame(height: 40)
+        .background(SelectionPill(selected: selected, colors: colors))
     }
 }
 
@@ -505,6 +527,43 @@ private struct Output: View {
     }
 }
 
+/// Sol's selected row: a full-width pill in the accent colour, toned into the background.
+private struct SelectionPill: View {
+    let selected: Bool
+    let colors: Colors
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: 10, style: .continuous)
+            .fill(selected ? Color(colors.pill) : .clear)
+    }
+}
+
+/// "Run ↩": a label and keycaps, like Sol's footer.
+private struct KeyHint: View {
+    let label: String
+    let keys: [String]
+    let primary: Bool
+    let colors: Colors
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(label)
+                .font(.system(size: 13, weight: primary ? .semibold : .medium))
+                .foregroundStyle(Color(primary ? colors.foreground : colors.muted))
+            ForEach(keys, id: \.self) { k in
+                Text(k)
+                    .font(.system(size: k.count > 1 ? 10 : 12, weight: .semibold))
+                    .foregroundStyle(Color(colors.foreground))
+                    .padding(.horizontal, k.count > 1 ? 5 : 0)
+                    .frame(minWidth: 22, minHeight: 22)
+                    .background(RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .fill(primary ? Color(colors.pill) : Color(colors.muted).opacity(0.28)))
+            }
+        }
+        .fixedSize()
+    }
+}
+
 private struct NowPlaying: View {
     let state: PlayerState?
     let at: Date
@@ -550,7 +609,7 @@ private struct InputField: NSViewRepresentable {
         f.isBordered = false
         f.drawsBackground = false
         f.focusRingType = .none
-        f.font = .systemFont(ofSize: 22, weight: .regular)
+        f.font = .systemFont(ofSize: 20, weight: .regular)
         f.cell?.isScrollable = true
         f.cell?.wraps = false
         f.delegate = context.coordinator

@@ -56,6 +56,9 @@ struct Colors {
     let tint: Double
     let fromPalette: Bool
 
+    /// The selected row and the primary keycap: accent toned into the background, as Sol does.
+    var pill: NSColor { background.blended(withFraction: 0.42, of: accent) ?? accent }
+
     @MainActor
     init(settings s: Settings) {
         let p = s.theme == .utheme ? s.palette : nil
