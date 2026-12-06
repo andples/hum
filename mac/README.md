@@ -29,6 +29,9 @@ HUM_TEST_SOCKET=~/.local/state/hum/hum.sock swift test   # plus a test against t
   An agent run (or skill) keeps the bar open with its steps, the full reply (scrolling when
   long) and its tokens and cost. `usage` shows its table in the bar. Hotkey results always use
   the toast.
+- **Audio output:** spotifyd keeps the output device it started with. When the Mac's default
+  output changes (headphones connect), the app restarts `com.andples.hum.spotifyd` and, if
+  hum was playing, moves playback back to it.
 - **Voice:** Speech framework, on device when supported. The live transcript fills the bar and is
   sent to `run` unchanged on release; the result shows in the bar.
 - **Menu bar:** an icon that changes with playback (polls every 10 s). Click opens the bar;

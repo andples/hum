@@ -7,6 +7,7 @@ import HumKit
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let client = HumClient()
     private(set) var bar: CommandBar!
+    private var audioOutput: AudioOutputFollower!
     private let toast = Toast()
     private let voice = Voice()
     private let hotkeys = Hotkeys()
@@ -49,6 +50,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ) { _ in MainActor.assumeIsolated { (NSApp.delegate as? AppDelegate)?.registerKeys() } }
 
         voice.onPartial = { [weak self] text in self?.bar.model.text = text }
+        audioOutput = AudioOutputFollower(client: client)
+        audioOutput.start()
 
         client.onConnection = { [weak self] up in
             guard let self else { return }
