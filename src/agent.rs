@@ -101,7 +101,7 @@ pub fn request_body(model: &str, effort: &str, advisor: &str, system: &str, mess
             "type": "advisor_20260301", "name": "advisor", "model": advisor,
             // Usually consulted once per request, so caching its prompt would only add the
             // write premium. Its reply is a plan, not prose: cap it.
-            "max_uses": 2, "max_tokens": 1000
+            "max_uses": 2, "max_tokens": 1024
         }));
     }
     let mut body = json!({
