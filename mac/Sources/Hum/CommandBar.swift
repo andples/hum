@@ -184,6 +184,11 @@ final class BarModel: ObservableObject {
         if mode == .history { accept(runIfReady: true); return }
         let input = text.trimmingCharacters(in: .whitespaces)
         guard !input.isEmpty else { return }
+        // `vol`, `seek`, `shuffle`…: Return edits the argument in place.
+        if let i = selected, itemsFor == text, items.indices.contains(i), let p = items[i].param {
+            openEditor(p)
+            return
+        }
         if let i = selected, itemsFor == text, items.indices.contains(i),
            items[i].replace.trimmingCharacters(in: .whitespaces) != input {
             // A completion that only repeats what's typed (`play ` for "play") runs the typed text.
