@@ -64,6 +64,9 @@ final class BarModel: ObservableObject {
     private var itemsFor = ""
     private var debounce: DispatchWorkItem?
     private var generation = 0
+    /// Return was pressed on this text before its completions came back.
+    private var enterWhenReady: String?
+    static let paramVerbs: Set<String> = ["vol", "volume", "seek", "shuffle", "repeat", "device"]
     static let historyRows = 8
 
     init(client: HumClient) { self.client = client }
@@ -132,6 +135,10 @@ final class BarModel: ObservableObject {
                 self.itemsFor = input
                 // The first real completion is ready to go; an agent suggestion is not pre-selected.
                 self.selected = self.items.first.map { $0.kind == "agent" ? nil : 0 } ?? nil
+                if self.enterWhenReady == input {
+                    self.enterWhenReady = nil
+                    self.enter()
+                }
             }
         }
     }
@@ -184,6 +191,13 @@ final class BarModel: ObservableObject {
         if mode == .history { accept(runIfReady: true); return }
         let input = text.trimmingCharacters(in: .whitespaces)
         guard !input.isEmpty else { return }
+        // Return beat the completions for a verb that has an editor: wait for them.
+        if itemsFor != text, Self.paramVerbs.contains(input.lowercased()) {
+            enterWhenReady = text
+            debounce?.cancel()
+            complete(text)
+            return
+        }
         // `vol`, `seek`, `shuffle`…: Return edits the argument in place.
         if let i = selected, itemsFor == text, items.indices.contains(i), let p = items[i].param {
             openEditor(p)
