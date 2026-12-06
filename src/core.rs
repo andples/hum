@@ -1,0 +1,165 @@
+//! Shared state and request routing, used by the daemon and by the CLI when no daemon runs.
+
+use anyhow::{Result, bail};
+use serde_json::Value;
+use std::time::{Duration, Instant};
+use tokio::sync::{Mutex, OnceCell, RwLock};
+
+use crate::agent;
+use crate::auth::Auth;
+use crate::commands::{self, Cmd, Outcome, Resolved};
+use crate::config::{Backend, Config};
+use crate::paths;
+use crate::spotify::{self, Spotify};
+
+/// Progress callback for long requests (agent tool calls).
+pub type Events<'a> = &'a (dyn Fn(Value) + Send + Sync);
+
+pub struct Core {
+    pub cfg: RwLock<Config>,
+    pub sp: Spotify,
+    playlists: Mutex<Option<(Instant, Vec<Value>)>>,
+    me: OnceCell<String>,
+    convo: Mutex<Convo>,
+}
+
+#[derive(Default)]
+struct Convo {
+    messages: Vec<Value>,
+    last: Option<Instant>,
+}
+
+const PLAYLIST_TTL: Duration = Duration::from_secs(300);
+
+impl Core {
+    pub fn new(cfg: Config) -> Result<Core> {
+        let http = reqwest::Client::builder()
+            .user_agent(concat!("hum/", env!("CARGO_PKG_VERSION")))
+            .timeout(Duration::from_secs(30))
+            .build()?;
+        let auth = Auth::new(cfg.spotify.client_id.clone(), paths::token_file(), http.clone());
+        let sp = Spotify::new(http, auth, cfg.spotify.device.clone());
+        Ok(Core {
+            cfg: RwLock::new(cfg),
+            sp,
+            playlists: Mutex::new(None),
+            me: OnceCell::new(),
+            convo: Mutex::new(Convo::default()),
+        })
+    }
+
+    pub async fn reload(&self) -> Result<()> {
+        let cfg = Config::load()?;
+        *self.sp.preferred_device.write().unwrap() = cfg.spotify.device.clone();
+        *self.cfg.write().await = cfg;
+        Ok(())
+    }
+
+    pub async fn me_id(&self) -> Result<String> {
+        self.me
+            .get_or_try_init(|| async {
+                Ok::<_, anyhow::Error>(self.sp.me().await?["id"].as_str().unwrap_or_default().to_string())
+            })
+            .await
+            .cloned()
+    }
+
+    /// The user's playlists (slim), cached for five minutes.
+    pub async fn playlists(&self) -> Result<Vec<Value>> {
+        let mut c = self.playlists.lock().await;
+        if let Some((at, v)) = c.as_ref()
+            && at.elapsed() < PLAYLIST_TTL
+        {
+            return Ok(v.clone());
+        }
+        let v: Vec<Value> = self.sp.my_playlists().await?.iter().filter(|p| p.is_object()).map(spotify::slim_playlist).collect();
+        *c = Some((Instant::now(), v.clone()));
+        Ok(v)
+    }
+
+    pub async fn invalidate_playlists(&self) {
+        *self.playlists.lock().await = None;
+    }
+
+    /// Routes input: alias → fixed command → agent.
+    pub async fn run(&self, input: &str, events: Events<'_>) -> Result<Outcome> {
+        let (input, fallback, backend) = {
+            let cfg = self.cfg.read().await;
+            (commands::expand_alias(input, &cfg.aliases), cfg.agent.fallback, cfg.agent.backend)
+        };
+        if input.is_empty() {
+            bail!("empty command");
+        }
+        let to_agent = |q: String| async move {
+            if backend == Backend::Off {
+                bail!("agent is off (agent.backend = \"off\")");
+            }
+            self.ask(&q, events).await
+        };
+        match commands::parse(&input) {
+            Some(Cmd::Ask(q)) if q.is_empty() => bail!("ask what?"),
+            Some(Cmd::Ask(q)) => to_agent(q).await,
+            Some(cmd) => {
+                let Some(arg) = commands::needs_resolution(&cmd) else {
+                    return commands::execute(self, cmd).await;
+                };
+                let items = self.candidates(&cmd).await?;
+                match commands::pick(&items, arg) {
+                    Resolved::One(target) => commands::execute_resolved(self, &cmd, &target).await,
+                    Resolved::Many(names) => bail!("which one: {}", names.join(", ")),
+                    Resolved::None if fallback && !commands::is_uri_arg(arg) => to_agent(input.clone()).await,
+                    Resolved::None => bail!("no match for '{arg}'"),
+                }
+            }
+            None if fallback => to_agent(input.clone()).await,
+            None => bail!("unknown command: {input}"),
+        }
+    }
+
+    async fn candidates(&self, cmd: &Cmd) -> Result<Vec<Value>> {
+        Ok(match cmd {
+            Cmd::Device(_) => self.sp.devices().await?,
+            Cmd::Playlist(_) => self.playlists().await?,
+            _ => {
+                let me = self.me_id().await?;
+                self.playlists()
+                    .await?
+                    .into_iter()
+                    .filter(|p| p["owner_id"] == me.as_str() || p["collaborative"] == true)
+                    .collect()
+            }
+        })
+    }
+
+    /// Sends text to the agent, keeping a short follow-up memory.
+    pub async fn ask(&self, input: &str, events: Events<'_>) -> Result<Outcome> {
+        let (memory, backend) = {
+            let cfg = self.cfg.read().await;
+            (Duration::from_secs(cfg.agent.memory_minutes * 60), cfg.agent.backend)
+        };
+        if backend == Backend::ClaudeCli {
+            let reply = agent::run_claude_cli(self, input, events).await?;
+            return Ok(Outcome { kind: "agent", message: reply, data: Value::Null });
+        }
+        let mut convo = self.convo.lock().await;
+        if convo.last.is_none_or(|t| t.elapsed() > memory) {
+            convo.messages.clear();
+        }
+        let before = convo.messages.len();
+        match agent::run_api(self, &mut convo.messages, input, events).await {
+            Ok(reply) => {
+                convo.last = Some(Instant::now());
+                Ok(Outcome { kind: "agent", message: reply, data: Value::Null })
+            }
+            Err(e) => {
+                // Drop the half-finished turn so the next request starts from a valid history.
+                convo.messages.truncate(before);
+                Err(e)
+            }
+        }
+    }
+
+    pub async fn reset(&self) {
+        *self.convo.lock().await = Convo::default();
+    }
+}

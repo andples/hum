@@ -1,0 +1,138 @@
+//! `hum daemon`: serves the socket protocol. Requests on one connection run concurrently.
+
+use anyhow::{Context, Result, bail};
+use serde_json::{Value, json};
+use std::sync::Arc;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{UnixListener, UnixStream};
+use tokio::sync::mpsc;
+
+use crate::commands;
+use crate::config::Platform;
+use crate::core::Core;
+use crate::paths;
+use crate::spotify::{slim_device, slim_state};
+
+pub async fn serve(core: Arc<Core>) -> Result<()> {
+    let path = paths::socket();
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    if path.exists() {
+        if UnixStream::connect(&path).await.is_ok() {
+            bail!("a hum daemon is already running on {}", path.display());
+        }
+        std::fs::remove_file(&path)?;
+    }
+    let listener = UnixListener::bind(&path).with_context(|| format!("binding {}", path.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    eprintln!("hum daemon listening on {}", path.display());
+
+    let cleanup = path.clone();
+    tokio::spawn(async move {
+        let _ = tokio::signal::ctrl_c().await;
+        let _ = std::fs::remove_file(&cleanup);
+        std::process::exit(0);
+    });
+    #[cfg(unix)]
+    {
+        let cleanup = path.clone();
+        tokio::spawn(async move {
+            if let Ok(mut s) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+                s.recv().await;
+                let _ = std::fs::remove_file(&cleanup);
+                std::process::exit(0);
+            }
+        });
+    }
+
+    loop {
+        let (stream, _) = listener.accept().await?;
+        let core = core.clone();
+        tokio::spawn(async move {
+            if let Err(e) = connection(core, stream).await {
+                eprintln!("connection error: {e:#}");
+            }
+        });
+    }
+}
+
+async fn connection(core: Arc<Core>, stream: UnixStream) -> Result<()> {
+    let (r, mut w) = stream.into_split();
+    let (tx, mut rx) = mpsc::unbounded_channel::<Value>();
+    let writer = tokio::spawn(async move {
+        while let Some(v) = rx.recv().await {
+            if w.write_all(format!("{v}\n").as_bytes()).await.is_err() {
+                break;
+            }
+        }
+    });
+    let mut lines = BufReader::new(r).lines();
+    while let Some(line) = lines.next_line().await? {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let req: Value = match serde_json::from_str(&line) {
+            Ok(v) => v,
+            Err(e) => {
+                let _ = tx.send(json!({"id": null, "ok": false, "error": format!("bad JSON: {e}")}));
+                continue;
+            }
+        };
+        let core = core.clone();
+        let tx = tx.clone();
+        tokio::spawn(async move {
+            let id = req["id"].clone();
+            let ev_tx = tx.clone();
+            let ev_id = id.clone();
+            let events = move |ev: Value| {
+                let _ = ev_tx.send(json!({"id": ev_id, "event": ev}));
+            };
+            let method = req["method"].as_str().unwrap_or("");
+            let reply = match dispatch(&core, method, &req["params"], &events).await {
+                Ok(result) => json!({"id": id, "ok": true, "result": result}),
+                Err(e) => json!({"id": id, "ok": false, "error": format!("{e:#}")}),
+            };
+            let _ = tx.send(reply);
+        });
+    }
+    drop(tx);
+    let _ = writer.await;
+    Ok(())
+}
+
+/// Every protocol method. Also used by the CLI without a daemon.
+pub async fn dispatch(core: &Core, method: &str, params: &Value, events: &(dyn Fn(Value) + Send + Sync)) -> Result<Value> {
+    let input = || params["input"].as_str().unwrap_or("").to_string();
+    Ok(match method {
+        "ping" => json!({"version": env!("CARGO_PKG_VERSION")}),
+        "run" => serde_json::to_value(core.run(&input(), events).await?)?,
+        "ask" => serde_json::to_value(core.ask(&input(), events).await?)?,
+        "complete" => json!({"items": commands::complete(core, &input()).await?}),
+        "status" => core.sp.state().await?.map(|s| slim_state(&s)).unwrap_or(Value::Null),
+        "devices" => json!(core.sp.devices().await?.iter().map(slim_device).collect::<Vec<_>>()),
+        "playlists" => json!(core.playlists().await?),
+        "keys" => {
+            let platform = match params["platform"].as_str() {
+                Some("mac") => Platform::Mac,
+                Some("linux") => Platform::Linux,
+                _ => Platform::current(),
+            };
+            json!({"bindings": core.cfg.read().await.effective_keys(platform)})
+        }
+        "config" => serde_json::to_value(&*core.cfg.read().await)?,
+        "reload" => {
+            core.reload().await?;
+            json!({"reloaded": true})
+        }
+        "reset" => {
+            core.reset().await;
+            json!({"reset": true})
+        }
+        other => bail!("unknown method: {other}"),
+    })
+}

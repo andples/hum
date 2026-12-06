@@ -1,0 +1,228 @@
+//! `~/.config/hum/config.toml`.
+
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+use crate::paths;
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+pub struct Config {
+    pub spotify: SpotifyConfig,
+    pub agent: AgentConfig,
+    /// Hotkey → command. Shared by every platform.
+    pub keys: BTreeMap<String, String>,
+    /// Per-platform additions/overrides. An empty command removes a shared binding.
+    pub keys_mac: BTreeMap<String, String>,
+    pub keys_linux: BTreeMap<String, String>,
+    /// First word → replacement text, e.g. `gym = "playlist spotify:playlist:…"`.
+    pub aliases: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SpotifyConfig {
+    pub client_id: String,
+    pub redirect_port: u16,
+    /// Device to wake when nothing is playing anywhere (substring of the device name).
+    pub device: String,
+    /// Step for `vol +` / `vol -` with no number.
+    pub volume_step: u8,
+}
+
+impl Default for SpotifyConfig {
+    fn default() -> Self {
+        Self {
+            client_id: String::new(),
+            redirect_port: 8898,
+            device: String::new(),
+            volume_step: 5,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum Backend {
+    Api,
+    ClaudeCli,
+    Off,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AgentConfig {
+    pub backend: Backend,
+    pub model: String,
+    pub effort: String,
+    /// Shell command that prints the Anthropic API key (preferred: keeps secrets out of dotfiles).
+    pub api_key_cmd: String,
+    /// Env var holding the key, used when `api_key_cmd` is empty.
+    pub api_key_env: String,
+    /// Follow-up window: the daemon keeps the conversation this long after the last request.
+    pub memory_minutes: u64,
+    /// Path to the `claude` binary for the `claude-cli` backend.
+    pub claude_path: String,
+    /// Free text that isn't a fixed command goes to the agent (otherwise it's an error).
+    pub fallback: bool,
+    /// Extra instructions appended to the agent's system prompt.
+    pub instructions: String,
+}
+
+impl Default for AgentConfig {
+    fn default() -> Self {
+        Self {
+            backend: Backend::Api,
+            model: "claude-opus-5-5".into(),
+            effort: "low".into(),
+            api_key_cmd: String::new(),
+            api_key_env: "ANTHROPIC_API_KEY".into(),
+            memory_minutes: 10,
+            claude_path: "claude".into(),
+            fallback: true,
+            instructions: String::new(),
+        }
+    }
+}
+
+impl Config {
+    pub fn load() -> Result<Config> {
+        let path = paths::config_file();
+        if !path.exists() {
+            return Ok(Config::default());
+        }
+        let text = std::fs::read_to_string(&path)
+            .with_context(|| format!("reading {}", path.display()))?;
+        Self::parse(&text).with_context(|| format!("parsing {}", path.display()))
+    }
+
+    pub fn parse(text: &str) -> Result<Config> {
+        Ok(toml::from_str(text)?)
+    }
+
+    /// Bindings for this platform: shared `[keys]` plus `[keys_mac]` or `[keys_linux]`.
+    pub fn effective_keys(&self, platform: Platform) -> BTreeMap<String, String> {
+        let extra = match platform {
+            Platform::Mac => &self.keys_mac,
+            Platform::Linux => &self.keys_linux,
+        };
+        let mut out: BTreeMap<String, String> = BTreeMap::new();
+        for (k, v) in self.keys.iter().chain(extra.iter()) {
+            let k = crate::keys::normalize(k).unwrap_or_else(|_| k.clone());
+            if v.trim().is_empty() {
+                out.remove(&k);
+            } else {
+                out.insert(k, v.clone());
+            }
+        }
+        out
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Platform {
+    Mac,
+    Linux,
+}
+
+impl Platform {
+    pub fn current() -> Platform {
+        if cfg!(target_os = "macos") {
+            Platform::Mac
+        } else {
+            Platform::Linux
+        }
+    }
+}
+
+pub const TEMPLATE: &str = r#"# hum config. Lives in ~/.config/hum/config.toml on macOS and Linux.
+# Reload a running daemon with `hum reload`.
+
+[spotify]
+# Your app's Client ID from https://developer.spotify.com/dashboard
+# Redirect URI to register there: http://127.0.0.1:8898/callback
+client_id = ""
+redirect_port = 8898
+# Device to wake when nothing is active (part of its name), e.g. spotify_player's device.
+device = "spotify-player"
+volume_step = 5
+
+[agent]
+# "api" (Anthropic API key), "claude-cli" (your logged-in `claude`), or "off"
+backend = "api"
+model = "claude-opus-5-5"
+effort = "low"
+# Command that prints the key. Keeps the secret out of this file.
+# macOS:  security find-generic-password -s anthropic-api-key -w
+# Linux:  pass show anthropic
+api_key_cmd = ""
+api_key_env = "ANTHROPIC_API_KEY"
+memory_minutes = 10
+claude_path = "claude"
+fallback = true
+instructions = ""
+
+# Hotkey = command. Modifiers: cmd (= super on Linux), ctrl, alt (= opt), shift.
+# Values starting with ":" are front-end actions (e.g. ":bar", ":voice").
+[keys]
+"cmd+alt+space" = "toggle"
+"cmd+alt+right" = "next"
+"cmd+alt+left" = "prev"
+"cmd+alt+up" = "vol +"
+"cmd+alt+down" = "vol -"
+"cmd+alt+l" = "like"
+"cmd+alt+p" = ":bar"
+
+[keys_mac]
+
+[keys_linux]
+
+[aliases]
+# gym = "playlist spotify:playlist:37i9dQZF1DX76Wlfdnj7AP"
+"#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn template_parses() {
+        let c = Config::parse(TEMPLATE).unwrap();
+        assert_eq!(c.spotify.redirect_port, 8898);
+        assert_eq!(c.agent.backend, Backend::Api);
+        assert_eq!(c.keys.get("cmd+alt+right").unwrap(), "next");
+    }
+
+    #[test]
+    fn empty_is_default() {
+        let c = Config::parse("").unwrap();
+        assert_eq!(c.agent.model, "claude-opus-5-5");
+    }
+
+    #[test]
+    fn platform_overrides() {
+        let c = Config::parse(
+            r#"
+[keys]
+"cmd+alt+right" = "next"
+"alt+cmd+l" = "like"
+[keys_linux]
+"cmd+alt+right" = ""
+"super+shift+n" = "next"
+"#,
+        )
+        .unwrap();
+        let mac = c.effective_keys(Platform::Mac);
+        assert_eq!(mac.len(), 2);
+        assert!(mac.contains_key("cmd+alt+l"));
+        let lin = c.effective_keys(Platform::Linux);
+        assert!(!lin.contains_key("cmd+alt+right"));
+        assert_eq!(lin.get("cmd+shift+n").unwrap(), "next");
+    }
+
+    #[test]
+    fn unknown_field_rejected() {
+        assert!(Config::parse("[spotify]\nclientid = \"x\"").is_err());
+    }
+}

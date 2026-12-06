@@ -1,0 +1,658 @@
+//! Fixed commands: grammar, execution and autocomplete. No LLM on this path.
+
+use anyhow::{Result, anyhow, bail};
+use serde::Serialize;
+use serde_json::{Value, json};
+
+use crate::core::Core;
+use crate::spotify::{self, is_uri, slim_state, slim_track, to_uri};
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Adj {
+    Abs(i64),
+    Rel(i64),
+    /// Bare `+` / `-`: one configured step up (1) or down (-1).
+    Step(i8),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Cmd {
+    Toggle,
+    Resume,
+    Pause,
+    Next,
+    Prev,
+    Like,
+    Unlike,
+    Shuffle(Option<bool>),
+    /// None cycles off → context → track → off.
+    Repeat(Option<&'static str>),
+    Volume(Adj),
+    Seek(Adj),
+    PlayUri(String),
+    Queue(String),
+    /// Playlist name or URI.
+    Playlist(String),
+    AddTo(String),
+    RemoveFrom(String),
+    Device(String),
+    Devices,
+    Status,
+    Ask(String),
+}
+
+/// Verb table for completion: (verb, takes argument, short description).
+pub const VERBS: &[(&str, bool, &str)] = &[
+    ("toggle", false, "play/pause"),
+    ("play", true, "resume, or play a search result"),
+    ("pause", false, ""),
+    ("next", false, ""),
+    ("prev", false, ""),
+    ("like", false, "save current track"),
+    ("unlike", false, "remove current track"),
+    ("queue", true, "queue a search result"),
+    ("playlist", true, "play one of your playlists"),
+    ("add to", true, "add current track to a playlist"),
+    ("remove from", true, "remove current track from a playlist"),
+    ("shuffle", true, "on / off"),
+    ("repeat", true, "off / context / track"),
+    ("vol", true, "0–100, +N, -N"),
+    ("seek", true, "seconds, m:ss, +N, -N"),
+    ("device", true, "move playback"),
+    ("devices", false, ""),
+    ("status", false, ""),
+];
+
+fn parse_adj(s: &str, allow_time: bool) -> Option<Adj> {
+    let s = s.trim();
+    let num = |t: &str| -> Option<i64> {
+        if allow_time && let Some((m, sec)) = t.split_once(':') {
+            return Some(m.parse::<i64>().ok()? * 60 + sec.parse::<i64>().ok()?);
+        }
+        t.parse().ok()
+    };
+    if let Some(r) = s.strip_prefix('+') {
+        return Some(if r.is_empty() { Adj::Step(1) } else { Adj::Rel(num(r)?) });
+    }
+    if let Some(r) = s.strip_prefix('-') {
+        return Some(if r.is_empty() { Adj::Step(-1) } else { Adj::Rel(-num(r)?) });
+    }
+    num(s).map(Adj::Abs)
+}
+
+/// Replaces a leading alias word with its expansion.
+pub fn expand_alias(input: &str, aliases: &std::collections::BTreeMap<String, String>) -> String {
+    let t = input.trim();
+    let (first, rest) = t.split_once(' ').unwrap_or((t, ""));
+    match aliases.get(&first.to_lowercase()) {
+        Some(exp) if rest.is_empty() => exp.clone(),
+        Some(exp) => format!("{exp} {rest}"),
+        None => t.to_string(),
+    }
+}
+
+/// `None` = not a fixed command (goes to the agent).
+pub fn parse(input: &str) -> Option<Cmd> {
+    let t = input.trim();
+    if let Some(q) = t.strip_prefix('?') {
+        return Some(Cmd::Ask(q.trim().to_string()));
+    }
+    let lower = t.to_lowercase();
+    let (verb, arg) = match lower.split_once(char::is_whitespace) {
+        Some((v, _)) => (v, t[v.len()..].trim()),
+        None => (lower.as_str(), ""),
+    };
+    let arg_l = arg.to_lowercase();
+    Some(match (verb, arg_l.as_str()) {
+        ("ask", a) if !a.is_empty() => Cmd::Ask(arg.to_string()),
+        ("toggle" | "pp" | "playpause", "") => Cmd::Toggle,
+        ("play" | "resume", "") => Cmd::Resume,
+        ("pause" | "stop", "") => Cmd::Pause,
+        ("next" | "skip" | "n", "") => Cmd::Next,
+        ("prev" | "previous" | "back" | "p", "") => Cmd::Prev,
+        ("like" | "save" | "heart", "") => Cmd::Like,
+        ("unlike" | "unsave" | "unheart", "") => Cmd::Unlike,
+        ("shuffle", "") => Cmd::Shuffle(None),
+        ("shuffle", "on" | "true" | "yes") => Cmd::Shuffle(Some(true)),
+        ("shuffle", "off" | "false" | "no") => Cmd::Shuffle(Some(false)),
+        ("repeat", "") => Cmd::Repeat(None),
+        ("repeat", "off" | "none" | "no") => Cmd::Repeat(Some("off")),
+        ("repeat", "track" | "one" | "song") => Cmd::Repeat(Some("track")),
+        ("repeat", "context" | "all" | "on" | "playlist" | "album") => Cmd::Repeat(Some("context")),
+        ("vol" | "volume", "") => return None,
+        ("vol" | "volume", a) => Cmd::Volume(parse_adj(a, false)?),
+        ("mute", "") => Cmd::Volume(Adj::Abs(0)),
+        ("seek", a) if !a.is_empty() => Cmd::Seek(parse_adj(a, true)?),
+        ("play", _) => Cmd::PlayUri(to_uri(arg)?),
+        ("queue", _) => Cmd::Queue(to_uri(arg).filter(|u| spotify::uri_kind(u) == Some("track"))?),
+        ("playlist", a) if !a.is_empty() => Cmd::Playlist(arg.to_string()),
+        ("add", _) => Cmd::AddTo(strip_word(arg, "to")?.to_string()),
+        ("remove", _) => Cmd::RemoveFrom(strip_word(arg, "from")?.to_string()),
+        ("device", a) if !a.is_empty() => Cmd::Device(arg.to_string()),
+        ("devices", "") => Cmd::Devices,
+        ("status" | "now" | "np", "") => Cmd::Status,
+        _ => return None,
+    })
+}
+
+fn strip_word<'a>(s: &'a str, word: &str) -> Option<&'a str> {
+    let (w, rest) = s.split_once(char::is_whitespace)?;
+    (w.eq_ignore_ascii_case(word) && !rest.trim().is_empty()).then(|| rest.trim())
+}
+
+#[derive(Debug, Serialize)]
+pub struct Outcome {
+    /// "command" or "agent".
+    pub kind: &'static str,
+    pub message: String,
+    #[serde(skip_serializing_if = "Value::is_null")]
+    pub data: Value,
+}
+
+impl Outcome {
+    pub fn cmd(message: impl Into<String>) -> Self {
+        Self { kind: "command", message: message.into(), data: Value::Null }
+    }
+}
+
+fn track_label(t: &Value) -> String {
+    let name = t["name"].as_str().unwrap_or("?");
+    let artists: Vec<&str> = t["artists"].as_array().into_iter().flatten().filter_map(|a| a["name"].as_str()).collect();
+    if artists.is_empty() { name.to_string() } else { format!("{name} — {}", artists.join(", ")) }
+}
+
+/// What `run` decided about a playlist/device argument.
+pub enum Resolved {
+    One(Value),
+    /// Nothing matched: hand the whole input to the agent.
+    None,
+    Many(Vec<String>),
+}
+
+pub async fn execute(core: &Core, cmd: Cmd) -> Result<Outcome> {
+    let sp = &core.sp;
+    Ok(match cmd {
+        Cmd::Toggle => match sp.state().await? {
+            Some(s) if s["is_playing"].as_bool() == Some(true) => {
+                sp.pause().await?;
+                Outcome::cmd("Paused")
+            }
+            _ => {
+                sp.play(None, None, None).await?;
+                Outcome::cmd("Playing")
+            }
+        },
+        Cmd::Resume => {
+            sp.play(None, None, None).await?;
+            Outcome::cmd("Playing")
+        }
+        Cmd::Pause => {
+            sp.pause().await?;
+            Outcome::cmd("Paused")
+        }
+        Cmd::Next => {
+            sp.next().await?;
+            Outcome::cmd("Next")
+        }
+        Cmd::Prev => {
+            sp.previous().await?;
+            Outcome::cmd("Previous")
+        }
+        Cmd::Like | Cmd::Unlike => {
+            let t = current_track(core).await?;
+            let uri = t["uri"].as_str().ok_or_else(|| anyhow!("current item has no URI"))?.to_string();
+            if cmd == Cmd::Like {
+                sp.library_save(&[uri]).await?;
+                Outcome::cmd(format!("Liked {}", track_label(&t)))
+            } else {
+                sp.library_remove(&[uri]).await?;
+                Outcome::cmd(format!("Unliked {}", track_label(&t)))
+            }
+        }
+        Cmd::Shuffle(on) => {
+            let on = match on {
+                Some(b) => b,
+                None => !state_or_err(core).await?["shuffle_state"].as_bool().unwrap_or(false),
+            };
+            sp.shuffle(on).await?;
+            Outcome::cmd(if on { "Shuffle on" } else { "Shuffle off" })
+        }
+        Cmd::Repeat(mode) => {
+            let mode = match mode {
+                Some(m) => m,
+                None => match state_or_err(core).await?["repeat_state"].as_str() {
+                    Some("off") => "context",
+                    Some("context") => "track",
+                    _ => "off",
+                },
+            };
+            sp.repeat(mode).await?;
+            Outcome::cmd(format!("Repeat {mode}"))
+        }
+        Cmd::Volume(adj) => {
+            let target = match adj {
+                Adj::Abs(v) => v,
+                Adj::Rel(_) | Adj::Step(_) => {
+                    let s = state_or_err(core).await?;
+                    let cur = s["device"]["volume_percent"].as_i64().ok_or_else(|| anyhow!("this device has no volume control"))?;
+                    let step = core.cfg.read().await.spotify.volume_step as i64;
+                    cur + match adj {
+                        Adj::Step(dir) => step * dir as i64,
+                        Adj::Rel(d) => d,
+                        Adj::Abs(_) => unreachable!(),
+                    }
+                }
+            };
+            let target = target.clamp(0, 100) as u8;
+            sp.volume(target).await?;
+            Outcome::cmd(format!("Volume {target}"))
+        }
+        Cmd::Seek(adj) => {
+            let secs = match adj {
+                Adj::Abs(v) => v,
+                Adj::Rel(_) | Adj::Step(_) => {
+                    let s = state_or_err(core).await?;
+                    let d = match adj {
+                        Adj::Step(dir) => 10 * dir as i64,
+                        Adj::Rel(d) => d,
+                        Adj::Abs(_) => unreachable!(),
+                    };
+                    s["progress_ms"].as_i64().unwrap_or(0) / 1000 + d
+                }
+            }
+            .max(0) as u64;
+            sp.seek(secs * 1000).await?;
+            Outcome::cmd(format!("Seek {}:{:02}", secs / 60, secs % 60))
+        }
+        Cmd::PlayUri(uri) => {
+            let label = play_uri(core, &uri).await?;
+            Outcome::cmd(format!("Playing {label}"))
+        }
+        Cmd::Queue(uri) => {
+            sp.queue_add(&uri).await?;
+            let t = sp.track(&uri).await.unwrap_or(Value::Null);
+            Outcome::cmd(format!("Queued {}", if t.is_null() { uri } else { track_label(&t) }))
+        }
+        Cmd::Playlist(_) | Cmd::AddTo(_) | Cmd::RemoveFrom(_) | Cmd::Device(_) => {
+            bail!("unresolved argument (internal)")
+        }
+        Cmd::Devices => {
+            let d: Vec<Value> = sp.devices().await?.iter().map(spotify::slim_device).collect();
+            let names: Vec<String> = d
+                .iter()
+                .map(|x| format!("{}{}", x["name"].as_str().unwrap_or("?"), if x["active"] == true { " *" } else { "" }))
+                .collect();
+            Outcome { kind: "command", message: if names.is_empty() { "No devices".into() } else { names.join(", ") }, data: json!(d) }
+        }
+        Cmd::Status => match sp.state().await? {
+            Some(s) if s["item"].is_object() => {
+                let icon = if s["is_playing"] == true { "▶" } else { "⏸" };
+                Outcome { kind: "command", message: format!("{icon} {}", track_label(&s["item"])), data: slim_state(&s) }
+            }
+            _ => Outcome::cmd("Nothing playing"),
+        },
+        Cmd::Ask(_) => bail!("agent command reached fixed executor (internal)"),
+    })
+}
+
+/// Executes a command whose argument resolved to a playlist or device.
+pub async fn execute_resolved(core: &Core, cmd: &Cmd, target: &Value) -> Result<Outcome> {
+    let sp = &core.sp;
+    let name = target["name"].as_str().unwrap_or("?");
+    let uri = target["uri"].as_str().unwrap_or_default().to_string();
+    Ok(match cmd {
+        Cmd::Playlist(_) => {
+            sp.play(Some(&uri), None, None).await?;
+            Outcome::cmd(format!("Playing {name}"))
+        }
+        Cmd::AddTo(_) => {
+            let t = current_track(core).await?;
+            let turi = t["uri"].as_str().ok_or_else(|| anyhow!("no current track"))?.to_string();
+            sp.playlist_add(&uri, &[turi]).await?;
+            core.invalidate_playlists().await;
+            Outcome::cmd(format!("Added {} to {name}", track_label(&t)))
+        }
+        Cmd::RemoveFrom(_) => {
+            let t = current_track(core).await?;
+            let turi = t["uri"].as_str().ok_or_else(|| anyhow!("no current track"))?.to_string();
+            sp.playlist_remove(&uri, &[turi]).await?;
+            core.invalidate_playlists().await;
+            Outcome::cmd(format!("Removed {} from {name}", track_label(&t)))
+        }
+        Cmd::Device(_) => {
+            let id = target["id"].as_str().ok_or_else(|| anyhow!("device has no id"))?;
+            let playing = sp.state().await?.is_some_and(|s| s["is_playing"] == true);
+            sp.transfer(id, playing).await?;
+            Outcome::cmd(format!("Moved to {name}"))
+        }
+        _ => bail!("not a resolvable command"),
+    })
+}
+
+async fn state_or_err(core: &Core) -> Result<Value> {
+    match core.sp.state().await? {
+        Some(s) => Ok(s),
+        None => {
+            core.sp.wake_device().await?;
+            core.sp.state().await?.ok_or_else(|| anyhow!("nothing is playing"))
+        }
+    }
+}
+
+async fn current_track(core: &Core) -> Result<Value> {
+    let s = core.sp.state().await?.ok_or_else(|| anyhow!("nothing is playing"))?;
+    if !s["item"].is_object() {
+        bail!("nothing is playing");
+    }
+    Ok(s["item"].clone())
+}
+
+/// Plays any URI the right way: tracks as a one-item list, everything else as a context.
+pub async fn play_uri(core: &Core, uri: &str) -> Result<String> {
+    let sp = &core.sp;
+    match spotify::uri_kind(uri) {
+        Some("track") | Some("episode") => {
+            sp.play(None, Some(vec![uri.to_string()]), None).await?;
+            let t = sp.track(uri).await.unwrap_or(Value::Null);
+            Ok(if t.is_null() { uri.to_string() } else { track_label(&t) })
+        }
+        Some(_) => {
+            sp.play(Some(uri), None, None).await?;
+            Ok(uri.to_string())
+        }
+        None => bail!("not a Spotify URI: {uri}"),
+    }
+}
+
+// ---- matching ----
+
+/// Higher is better. None = no match.
+pub fn score(name: &str, q: &str) -> Option<u32> {
+    let n = name.to_lowercase();
+    let q = q.trim().to_lowercase();
+    if q.is_empty() {
+        return Some(1);
+    }
+    if n == q {
+        return Some(100);
+    }
+    if n.starts_with(&q) {
+        return Some(80);
+    }
+    if n.split(|c: char| !c.is_alphanumeric()).any(|w| w.starts_with(&q)) {
+        return Some(60);
+    }
+    if n.contains(&q) {
+        return Some(40);
+    }
+    // subsequence
+    let mut it = n.chars();
+    q.chars().all(|c| it.any(|x| x == c)).then_some(10)
+}
+
+/// Picks one item by URI or name. Ties at the top score are ambiguous.
+pub fn pick(items: &[Value], q: &str) -> Resolved {
+    if let Some(uri) = to_uri(q) {
+        return match items.iter().find(|i| i["uri"] == uri.as_str()) {
+            Some(i) => Resolved::One(i.clone()),
+            None => Resolved::One(json!({"uri": uri, "name": uri})),
+        };
+    }
+    let mut scored: Vec<(u32, &Value)> = items
+        .iter()
+        .filter_map(|i| score(i["name"].as_str().unwrap_or(""), q).filter(|s| *s >= 40).map(|s| (s, i)))
+        .collect();
+    scored.sort_by_key(|x| std::cmp::Reverse(x.0));
+    match scored.as_slice() {
+        [] => Resolved::None,
+        [(_, one)] => Resolved::One((*one).clone()),
+        [(a, one), (b, _), ..] if a > b => Resolved::One((*one).clone()),
+        many => Resolved::Many(
+            many.iter()
+                .take_while(|(s, _)| *s == many[0].0)
+                .map(|(_, v)| v["name"].as_str().unwrap_or("?").to_string())
+                .collect(),
+        ),
+    }
+}
+
+// ---- completion ----
+
+#[derive(Debug, Serialize, Clone)]
+pub struct Completion {
+    /// What to show.
+    pub label: String,
+    /// Secondary text (artist, kind, description).
+    pub detail: String,
+    /// verb | track | album | artist | playlist | device | option | alias | agent
+    pub kind: &'static str,
+    /// Full input text after accepting this completion.
+    pub replace: String,
+    /// True when `replace` is a complete command worth running straight away.
+    pub run: bool,
+}
+
+pub async fn complete(core: &Core, input: &str) -> Result<Vec<Completion>> {
+    let raw = input.trim_start();
+    if raw.starts_with('?') {
+        return Ok(vec![]);
+    }
+    let lower = raw.to_lowercase();
+    let mut out = Vec::new();
+
+    // Still typing the verb.
+    let typing_verb = !lower.contains(' ')
+        || VERBS.iter().any(|(v, _, _)| v.contains(' ') && v.starts_with(lower.as_str()) && lower.len() <= v.len());
+    if typing_verb {
+        let q = lower.trim_end();
+        for (v, takes, d) in VERBS {
+            if v.starts_with(q) {
+                out.push(Completion {
+                    label: v.to_string(),
+                    detail: d.to_string(),
+                    kind: "verb",
+                    replace: if *takes { format!("{v} ") } else { v.to_string() },
+                    run: !takes,
+                });
+            }
+        }
+        let cfg = core.cfg.read().await;
+        for (a, exp) in &cfg.aliases {
+            if a.starts_with(q) {
+                out.push(Completion { label: a.clone(), detail: exp.clone(), kind: "alias", replace: a.clone(), run: true });
+            }
+        }
+        if !out.is_empty() || q.is_empty() {
+            return Ok(out);
+        }
+    }
+
+    let (verb, arg) = split_verb(raw);
+    let arg_trim = arg.trim();
+    match verb.as_str() {
+        "play" | "queue" if arg_trim.chars().count() >= 2 && to_uri(arg_trim).is_none() => {
+            let tracks_only = verb == "queue";
+            if !tracks_only {
+                for p in core.playlists().await.unwrap_or_default() {
+                    if score(p["name"].as_str().unwrap_or(""), arg_trim).is_some_and(|s| s >= 60) {
+                        out.push(item(&verb, &p, "playlist", "your playlist"));
+                    }
+                }
+                out.truncate(3);
+            }
+            let types = if tracks_only { "track" } else { "track,artist,album,playlist" };
+            let res = core.sp.search(arg_trim, types, if tracks_only { 8 } else { 4 }, 0).await?;
+            for (key, kind) in [("tracks", "track"), ("artists", "artist"), ("albums", "album"), ("playlists", "playlist")] {
+                for v in res[key]["items"].as_array().into_iter().flatten().filter(|v| v.is_object()) {
+                    let detail = match kind {
+                        "track" => slim_track(v)["artists"].as_str().unwrap_or("").to_string(),
+                        "album" => format!("album · {}", spotify::slim_album(v)["artists"].as_str().unwrap_or("")),
+                        "playlist" => format!("playlist · {}", v["owner"]["display_name"].as_str().unwrap_or("")),
+                        _ => "artist".to_string(),
+                    };
+                    out.push(item(&verb, v, kind, &detail));
+                }
+            }
+        }
+        "playlist" | "add to" | "remove from" => {
+            let mine_only = verb != "playlist";
+            let me = core.me_id().await.unwrap_or_default();
+            let mut ps: Vec<(u32, Value)> = core
+                .playlists()
+                .await?
+                .into_iter()
+                .filter(|p| !mine_only || p["owner_id"] == me.as_str() || p["collaborative"] == true)
+                .filter_map(|p| score(p["name"].as_str().unwrap_or(""), arg_trim).map(|s| (s, p)))
+                .collect();
+            ps.sort_by_key(|x| std::cmp::Reverse(x.0));
+            for (_, p) in ps.into_iter().take(12) {
+                let n = p["tracks"].as_u64().map(|n| format!("{n} tracks")).unwrap_or_default();
+                out.push(item(&verb, &p, "playlist", &n));
+            }
+        }
+        "device" => {
+            for d in core.sp.devices().await? {
+                let name = d["name"].as_str().unwrap_or("?");
+                if score(name, arg_trim).is_some() {
+                    out.push(Completion {
+                        label: name.into(),
+                        detail: d["type"].as_str().unwrap_or("").into(),
+                        kind: "device",
+                        replace: format!("device {name}"),
+                        run: true,
+                    });
+                }
+            }
+        }
+        "shuffle" | "repeat" | "vol" | "volume" => {
+            let opts: &[&str] = match verb.as_str() {
+                "shuffle" => &["on", "off"],
+                "repeat" => &["off", "context", "track"],
+                _ => &["+", "-", "0", "25", "50", "75", "100"],
+            };
+            for o in opts.iter().filter(|o| o.starts_with(arg_trim)) {
+                out.push(Completion { label: o.to_string(), detail: String::new(), kind: "option", replace: format!("{verb} {o}"), run: true });
+            }
+        }
+        _ => {}
+    }
+    if out.is_empty() && !raw.trim().is_empty() && parse(raw).is_none() {
+        out.push(Completion {
+            label: raw.trim().to_string(),
+            detail: "ask".into(),
+            kind: "agent",
+            replace: format!("? {}", raw.trim()),
+            run: true,
+        });
+    }
+    Ok(out)
+}
+
+fn item(verb: &str, v: &Value, kind: &'static str, detail: &str) -> Completion {
+    Completion {
+        label: v["name"].as_str().unwrap_or("?").to_string(),
+        detail: detail.to_string(),
+        kind,
+        replace: format!("{verb} {}", v["uri"].as_str().unwrap_or("")),
+        run: true,
+    }
+}
+
+/// Splits off a one- or two-word verb ("add to", "remove from").
+fn split_verb(raw: &str) -> (String, &str) {
+    let lower = raw.to_lowercase();
+    for two in ["add to ", "remove from "] {
+        if lower.starts_with(two) {
+            return (two.trim_end().to_string(), &raw[two.len()..]);
+        }
+    }
+    match raw.split_once(char::is_whitespace) {
+        Some((v, rest)) => (v.to_lowercase(), rest),
+        None => (lower, ""),
+    }
+}
+
+pub fn needs_resolution(cmd: &Cmd) -> Option<&str> {
+    match cmd {
+        Cmd::Playlist(a) | Cmd::AddTo(a) | Cmd::RemoveFrom(a) | Cmd::Device(a) => Some(a),
+        _ => None,
+    }
+}
+
+pub fn is_uri_arg(a: &str) -> bool {
+    is_uri(a) || to_uri(a).is_some()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn grammar() {
+        assert_eq!(parse("next"), Some(Cmd::Next));
+        assert_eq!(parse("  Play "), Some(Cmd::Resume));
+        assert_eq!(parse("vol 40"), Some(Cmd::Volume(Adj::Abs(40))));
+        assert_eq!(parse("vol +"), Some(Cmd::Volume(Adj::Step(1))));
+        assert_eq!(parse("vol -"), Some(Cmd::Volume(Adj::Step(-1))));
+        assert_eq!(parse("vol -10"), Some(Cmd::Volume(Adj::Rel(-10))));
+        assert_eq!(parse("seek 1:30"), Some(Cmd::Seek(Adj::Abs(90))));
+        assert_eq!(parse("seek +15"), Some(Cmd::Seek(Adj::Rel(15))));
+        assert_eq!(parse("shuffle off"), Some(Cmd::Shuffle(Some(false))));
+        assert_eq!(parse("repeat one"), Some(Cmd::Repeat(Some("track"))));
+        assert_eq!(parse("play spotify:album:x"), Some(Cmd::PlayUri("spotify:album:x".into())));
+        assert_eq!(
+            parse("play https://open.spotify.com/track/abc?si=1"),
+            Some(Cmd::PlayUri("spotify:track:abc".into()))
+        );
+        assert_eq!(parse("queue spotify:track:t"), Some(Cmd::Queue("spotify:track:t".into())));
+        assert_eq!(parse("queue spotify:album:t"), None);
+        assert_eq!(parse("add to Gym Mix"), Some(Cmd::AddTo("Gym Mix".into())));
+        assert_eq!(parse("remove from Gym"), Some(Cmd::RemoveFrom("Gym".into())));
+        assert_eq!(parse("? make me a playlist"), Some(Cmd::Ask("make me a playlist".into())));
+        assert_eq!(parse("ask what is this"), Some(Cmd::Ask("what is this".into())));
+    }
+
+    #[test]
+    fn free_text_is_not_a_command() {
+        assert_eq!(parse("play my top song of last year"), None);
+        assert_eq!(parse("find kendrick's discography"), None);
+        assert_eq!(parse("vol loud"), None);
+        assert_eq!(parse("add"), None);
+    }
+
+    #[test]
+    fn aliases() {
+        let mut a = BTreeMap::new();
+        a.insert("gym".to_string(), "playlist spotify:playlist:g".to_string());
+        a.insert("loud".to_string(), "vol".to_string());
+        assert_eq!(expand_alias("gym", &a), "playlist spotify:playlist:g");
+        assert_eq!(expand_alias("Loud 90", &a), "vol 90");
+        assert_eq!(expand_alias("next", &a), "next");
+    }
+
+    #[test]
+    fn scoring_and_pick() {
+        assert!(score("Gym Mix", "gym").unwrap() > score("Big Gym", "gym").unwrap());
+        assert_eq!(score("Chill", "xyz"), None);
+        let items = vec![
+            json!({"name": "Gym", "uri": "spotify:playlist:1"}),
+            json!({"name": "Gym Mix", "uri": "spotify:playlist:2"}),
+            json!({"name": "Late Night", "uri": "spotify:playlist:3"}),
+            json!({"name": "Night Drive", "uri": "spotify:playlist:4"}),
+            json!({"name": "Night Run", "uri": "spotify:playlist:5"}),
+        ];
+        assert!(matches!(pick(&items, "gym"), Resolved::One(v) if v["uri"] == "spotify:playlist:1"));
+        assert!(matches!(pick(&items, "late"), Resolved::One(v) if v["uri"] == "spotify:playlist:3"));
+        assert!(matches!(pick(&items, "drive"), Resolved::One(v) if v["uri"] == "spotify:playlist:4"));
+        assert!(matches!(pick(&items, "night"), Resolved::Many(v) if v.len() == 2));
+        assert!(matches!(pick(&items, "zzz"), Resolved::None));
+        assert!(matches!(pick(&items, "spotify:playlist:9"), Resolved::One(v) if v["uri"] == "spotify:playlist:9"));
+    }
+
+    #[test]
+    fn verbs() {
+        assert_eq!(split_verb("add to gym"), ("add to".to_string(), "gym"));
+        assert_eq!(split_verb("play hum"), ("play".to_string(), "hum"));
+    }
+}
