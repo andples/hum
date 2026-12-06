@@ -77,7 +77,7 @@ if [ "$player" = 1 ]; then
     echo "wrote $conf"
   fi
   # Without a login spotifyd exits at once, and KeepAlive would restart it forever.
-  if [ -f "$HOME/.cache/spotifyd/credentials.json" ]; then
+  if [ -f "$HOME/.cache/spotifyd/oauth/credentials.json" ]; then
     agent com.andples.hum.spotifyd spotifyd "$spotifyd" --no-daemon --config-path "$conf"
   else
     echo "spotifyd: not logged in. Run: spotifyd authenticate --config-path $conf"
