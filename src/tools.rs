@@ -343,13 +343,6 @@ pub async fn call(core: &Core, name: &str, input: &Value) -> Result<Value> {
             Ok(json!({"removed": uris.len()}))
         }
         "play" => {
-            if let Some(on) = input["shuffle"].as_bool() {
-                // Needs an active device; play() below wakes one if this fails.
-                if sp.shuffle(on).await.is_err() {
-                    sp.wake_device().await?;
-                    sp.shuffle(on).await?;
-                }
-            }
             let uris = strings(&input["uris"]);
             let ctx = input["context_uri"].as_str().map(|s| to_uri(s).unwrap_or_else(|| s.to_string()));
             let offset = input["offset_uri"].as_str().map(|u| json!({"uri": to_uri(u).unwrap_or_else(|| u.to_string())}));
@@ -357,6 +350,13 @@ pub async fn call(core: &Core, name: &str, input: &Value) -> Result<Value> {
                 sp.play(None, None, None).await?;
             } else {
                 sp.play(ctx.as_deref(), (!uris.is_empty()).then_some(uris), offset).await?;
+            }
+            // After play: loading a new context resets shuffle on some players (spotifyd).
+            if let Some(on) = input["shuffle"].as_bool()
+                && sp.shuffle(on).await.is_err()
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+                sp.shuffle(on).await?;
             }
             ok()
         }

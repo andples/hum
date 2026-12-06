@@ -1,0 +1,88 @@
+//! What was run and what came back, newest last, in `<state>/history.jsonl`.
+//! Shared by the daemon and the CLI; the app shows it in the command bar.
+
+use serde_json::{Value, json};
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::paths;
+
+const KEEP: usize = 500;
+
+pub struct History {
+    path: PathBuf,
+    entries: Mutex<Option<Vec<Value>>>,
+}
+
+impl Default for History {
+    fn default() -> Self {
+        Self::at(paths::state_dir().join("history.jsonl"))
+    }
+}
+
+impl History {
+    pub fn at(path: PathBuf) -> Self {
+        History { path, entries: Mutex::new(None) }
+    }
+
+    fn load(&self) -> Vec<Value> {
+        let text = std::fs::read_to_string(&self.path).unwrap_or_default();
+        let mut v: Vec<Value> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+        if v.len() > KEEP {
+            v.drain(..v.len() - KEEP);
+        }
+        v
+    }
+
+    /// Records one run. `kind` is command | agent | error; `tools` are the agent's steps.
+    pub fn add(&self, input: &str, kind: &str, message: &str, tools: Vec<String>) {
+        let at = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let e = json!({"at": at, "input": input, "kind": kind, "message": message, "tools": tools});
+        let mut g = self.entries.lock().unwrap();
+        let entries = g.get_or_insert_with(|| self.load());
+        entries.push(e.clone());
+        let rewrite = entries.len() > KEEP * 2;
+        if rewrite {
+            entries.drain(..entries.len() - KEEP);
+        }
+        let _ = std::fs::create_dir_all(self.path.parent().unwrap());
+        if rewrite {
+            let body: String = entries.iter().map(|e| format!("{e}\n")).collect();
+            let tmp = self.path.with_extension("jsonl.tmp");
+            if std::fs::write(&tmp, body).is_ok() {
+                let _ = std::fs::rename(&tmp, &self.path);
+            }
+        } else if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&self.path) {
+            let _ = writeln!(f, "{e}");
+        }
+    }
+
+    /// Newest first.
+    pub fn recent(&self, limit: usize) -> Vec<Value> {
+        let mut g = self.entries.lock().unwrap();
+        let entries = g.get_or_insert_with(|| self.load());
+        entries.iter().rev().take(limit).cloned().collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adds_and_reads_back_newest_first() {
+        let p = std::env::temp_dir().join(format!("hum-history-{}.jsonl", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        let h = History::at(p.clone());
+        h.add("next", "command", "Next", vec![]);
+        h.add("make a playlist", "agent", "Done", vec!["search".into()]);
+        let again = History::at(p.clone()).recent(10);
+        std::fs::remove_file(&p).unwrap();
+        assert_eq!(again.len(), 2);
+        assert_eq!(again[0]["input"], "make a playlist");
+        assert_eq!(again[0]["tools"][0], "search");
+        assert_eq!(again[1]["kind"], "command");
+    }
+}

@@ -9,6 +9,8 @@ use crate::agent;
 use crate::auth::Auth;
 use crate::commands::{self, Cmd, Outcome, Resolved};
 use crate::config::{Backend, Config};
+use crate::history::History;
+use crate::skills;
 use crate::paths;
 use crate::spotify::{self, Spotify};
 
@@ -24,6 +26,7 @@ pub struct Core {
     /// Last volume hum set, and when. Spotify reports a new volume a second or two late, so
     /// quick `vol +` presses step from this instead; the lock also runs them one at a time.
     pub volume: Mutex<Option<(Instant, i64)>>,
+    pub history: History,
 }
 
 #[derive(Default)]
@@ -51,6 +54,7 @@ impl Core {
             me: OnceCell::new(),
             convo: Mutex::new(Convo::default()),
             volume: Mutex::new(None),
+            history: History::default(),
         })
     }
 
@@ -102,6 +106,10 @@ impl Core {
             }
             self.ask(&q, events).await
         };
+        if let Some((name, typed)) = skills::split(&input) {
+            let Some(skill) = skills::find(name) else { bail!("no skill /{name}") };
+            return to_agent(skills::prompt(&skill, typed)?).await;
+        }
         match commands::parse(&input) {
             Some(Cmd::Ask(q)) if q.is_empty() => bail!("ask what?"),
             Some(Cmd::Ask(q)) => to_agent(q).await,

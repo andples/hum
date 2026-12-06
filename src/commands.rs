@@ -434,7 +434,7 @@ pub struct Completion {
     pub label: String,
     /// Secondary text (artist, kind, description).
     pub detail: String,
-    /// verb | track | album | artist | playlist | device | option | alias | agent
+    /// verb | track | album | artist | playlist | device | option | alias | agent | skill
     pub kind: &'static str,
     /// Full input text after accepting this completion.
     pub replace: String,
@@ -446,6 +446,9 @@ pub async fn complete(core: &Core, input: &str) -> Result<Vec<Completion>> {
     let raw = input.trim_start();
     if raw.starts_with('?') {
         return Ok(vec![]);
+    }
+    if raw.starts_with('/') {
+        return Ok(complete_skill(raw));
     }
     let lower = raw.to_lowercase();
     let mut out = Vec::new();
@@ -593,6 +596,40 @@ pub fn is_uri_arg(a: &str) -> bool {
     is_uri(a) || to_uri(a).is_some()
 }
 
+/// `/na` → matching skills; `/name typed…` → that skill's inputs, as a hint.
+fn complete_skill(raw: &str) -> Vec<Completion> {
+    let Some((name, typed)) = crate::skills::split(raw) else { return vec![] };
+    let all = crate::skills::all();
+    let has_space = raw.trim_end() != raw || !typed.is_empty();
+    if has_space {
+        return all
+            .into_iter()
+            .filter(|s| s.name.eq_ignore_ascii_case(name))
+            .map(|s| Completion {
+                label: format!("/{}", s.name),
+                detail: if s.args.is_empty() { s.description.clone() } else { s.args.clone() },
+                kind: "skill",
+                replace: raw.trim_end().to_string(),
+                run: true,
+            })
+            .collect();
+    }
+    let q = name.to_lowercase();
+    all.into_iter()
+        .filter(|s| s.name.to_lowercase().starts_with(&q))
+        .map(|s| {
+            let takes = !s.params.is_empty();
+            Completion {
+                label: format!("/{}", s.name),
+                detail: if takes { s.args.clone() } else { s.description.clone() },
+                kind: "skill",
+                replace: if takes { format!("/{} ", s.name) } else { format!("/{}", s.name) },
+                run: !takes,
+            }
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -666,3 +703,4 @@ mod tests {
         assert_eq!(split_verb("play hum"), ("play".to_string(), "hum"));
     }
 }
+

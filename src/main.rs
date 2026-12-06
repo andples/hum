@@ -4,10 +4,12 @@ mod commands;
 mod config;
 mod core;
 mod daemon;
+mod history;
 mod ipc;
 mod keys;
 mod mcp;
 mod paths;
+mod skills;
 mod spotify;
 mod tools;
 
@@ -70,6 +72,13 @@ enum Cmd {
     Reload,
     /// Forget the agent's follow-up conversation.
     Reset,
+    /// Your skills (`/name` prompts in ~/.config/hum/skills).
+    Skills,
+    /// Recent commands and what came back.
+    History {
+        #[arg(short = 'n', default_value_t = 20)]
+        limit: usize,
+    },
     /// MCP server on stdio (for Claude Code / `claude -p`).
     Mcp,
     #[command(external_subcommand)]
@@ -125,6 +134,8 @@ async fn real_main(cli: Cli) -> Result<()> {
         Cmd::Playlists => call(json_out, "playlists", json!({})).await,
         Cmd::Reload => call(json_out, "reload", json!({})).await,
         Cmd::Reset => call(json_out, "reset", json!({})).await,
+        Cmd::Skills => call(json_out, "skills", json!({})).await,
+        Cmd::History { limit } => call(json_out, "history", json!({"limit": limit})).await,
         Cmd::Config { path } => {
             if path {
                 println!("{}", paths::config_file().display());
@@ -216,6 +227,26 @@ fn print_human(method: &str, r: &Value) {
         "playlists" => {
             for p in r.as_array().into_iter().flatten() {
                 println!("{:<40} {}", p["name"].as_str().unwrap_or("?"), p["uri"].as_str().unwrap_or(""));
+            }
+        }
+        "skills" => {
+            for k in r.as_array().into_iter().flatten() {
+                println!(
+                    "/{:<20} {:<32} {}",
+                    k["name"].as_str().unwrap_or(""),
+                    k["args"].as_str().unwrap_or(""),
+                    k["description"].as_str().unwrap_or("")
+                );
+            }
+        }
+        "history" => {
+            for e in r.as_array().into_iter().flatten().rev() {
+                let mark = match e["kind"].as_str() {
+                    Some("error") => "✗",
+                    Some("agent") => "✦",
+                    _ => "·",
+                };
+                println!("{mark} {:<40} {}", e["input"].as_str().unwrap_or(""), e["message"].as_str().unwrap_or(""));
             }
         }
         "reload" => println!("Reloaded"),

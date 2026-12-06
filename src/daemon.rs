@@ -110,8 +110,31 @@ pub async fn dispatch(core: &Core, method: &str, params: &Value, events: &(dyn F
     let input = || params["input"].as_str().unwrap_or("").to_string();
     Ok(match method {
         "ping" => json!({"version": env!("CARGO_PKG_VERSION")}),
-        "run" => serde_json::to_value(core.run(&input(), events).await?)?,
-        "ask" => serde_json::to_value(core.ask(&input(), events).await?)?,
+        "run" | "ask" => {
+            // Keep the agent's steps for the history.
+            let tools = std::sync::Mutex::new(Vec::<String>::new());
+            let record = |ev: Value| {
+                if let Some(d) = ev["detail"].as_str() {
+                    tools.lock().unwrap().push(d.to_string());
+                }
+                events(ev);
+            };
+            let text = input();
+            let result = if method == "run" { core.run(&text, &record).await } else { core.ask(&text, &record).await };
+            let tools = tools.into_inner().unwrap();
+            match result {
+                Ok(o) => {
+                    core.history.add(&text, o.kind, &o.message, tools);
+                    serde_json::to_value(o)?
+                }
+                Err(e) => {
+                    core.history.add(&text, "error", &format!("{e:#}"), tools);
+                    return Err(e);
+                }
+            }
+        }
+        "skills" => json!(crate::skills::all()),
+        "history" => json!(core.history.recent(params["limit"].as_u64().unwrap_or(50) as usize)),
         "complete" => json!({"items": commands::complete(core, &input()).await?}),
         "status" => core.sp.state().await?.map(|s| slim_state(&s)).unwrap_or(Value::Null),
         "devices" => json!(core.sp.devices().await?.iter().map(slim_device).collect::<Vec<_>>()),
