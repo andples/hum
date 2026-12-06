@@ -76,6 +76,11 @@ if [ "$player" = 1 ]; then
     sed "s#~/#$HOME/#" "$here/spotifyd.conf" > "$conf"
     echo "wrote $conf"
   fi
-  agent com.andples.hum.spotifyd spotifyd "$spotifyd" --no-daemon --config-path "$conf"
-  [ -d "$HOME/.cache/spotifyd" ] || echo "log spotifyd in: spotifyd authenticate --config-path $conf"
+  # Without a login spotifyd exits at once, and KeepAlive would restart it forever.
+  if [ -f "$HOME/.cache/spotifyd/credentials.json" ]; then
+    agent com.andples.hum.spotifyd spotifyd "$spotifyd" --no-daemon --config-path "$conf"
+  else
+    echo "spotifyd: not logged in. Run: spotifyd authenticate --config-path $conf"
+    echo "          then run this script again"
+  fi
 fi

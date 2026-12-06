@@ -46,6 +46,7 @@ final class Hotkeys {
                 failed.append(spec)
             }
         }
+        NSLog("hum: hotkeys registered %d, failed %@", bindings.count, failed.joined(separator: " "))
         return failed
     }
 

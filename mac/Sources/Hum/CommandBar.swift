@@ -87,7 +87,9 @@ final class BarModel: ObservableObject {
     func enter() {
         let input = text.trimmingCharacters(in: .whitespaces)
         guard !input.isEmpty else { return }
-        if let i = selected, itemsFor == text, items.indices.contains(i) {
+        if let i = selected, itemsFor == text, items.indices.contains(i),
+           items[i].replace.trimmingCharacters(in: .whitespaces) != input {
+            // A completion that only repeats what's typed (`play ` for "play") runs the typed text.
             accept(i, runIfReady: true)
         } else {
             submit?(input)
@@ -105,6 +107,8 @@ final class CommandBar: NSObject, NSWindowDelegate {
     private var hosting: NSHostingView<BarView>!
     private var poll: Timer?
     private var anchorTop: CGFloat = 0
+    /// The app that had focus before the bar opened; it gets focus back on close.
+    private var previous: NSRunningApplication?
     static let width: CGFloat = 640
 
     var isVisible: Bool { panel.isVisible }
@@ -130,7 +134,12 @@ final class CommandBar: NSObject, NSWindowDelegate {
         anchorTop = screen.minY + screen.height * 0.72
         relayout()
         panel.setFrameOrigin(NSPoint(x: screen.midX - Self.width / 2, y: anchorTop - panel.frame.height))
+        let front = NSWorkspace.shared.frontmostApplication
+        if front?.processIdentifier != getpid() { previous = front }
+        // Take focus for real, so keystrokes can't end up in the app underneath.
+        NSApp.activate()
         panel.makeKeyAndOrderFront(nil)
+        if let field = hosting.firstDescendant(of: NSTextField.self) { panel.makeFirstResponder(field) }
         refreshStatus()
         poll?.invalidate()
         poll = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
@@ -141,8 +150,13 @@ final class CommandBar: NSObject, NSWindowDelegate {
     func hide() {
         poll?.invalidate()
         poll = nil
+        let wasVisible = panel.isVisible
         panel.orderOut(nil)
         model.listening = false
+        if wasVisible, NSApp.isActive, let p = previous {
+            p.activate()
+        }
+        previous = nil
     }
 
     /// Keeps the top edge still while the list grows and shrinks.
@@ -353,5 +367,15 @@ private struct InputField: NSViewRepresentable {
             }
             return true
         }
+    }
+}
+
+extension NSView {
+    func firstDescendant<T: NSView>(of type: T.Type) -> T? {
+        for v in subviews {
+            if let t = v as? T { return t }
+            if let t = v.firstDescendant(of: type) { return t }
+        }
+        return nil
     }
 }
