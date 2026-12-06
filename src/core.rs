@@ -21,6 +21,9 @@ pub struct Core {
     playlists: Mutex<Option<(Instant, Vec<Value>)>>,
     me: OnceCell<String>,
     convo: Mutex<Convo>,
+    /// Last volume hum set, and when. Spotify reports a new volume a second or two late, so
+    /// quick `vol +` presses step from this instead; the lock also runs them one at a time.
+    pub volume: Mutex<Option<(Instant, i64)>>,
 }
 
 #[derive(Default)]
@@ -30,6 +33,8 @@ struct Convo {
 }
 
 const PLAYLIST_TTL: Duration = Duration::from_secs(300);
+/// How long hum trusts its own last volume over what Spotify reports.
+pub const VOLUME_MEMORY: Duration = Duration::from_secs(3);
 
 impl Core {
     pub fn new(cfg: Config) -> Result<Core> {
@@ -45,6 +50,7 @@ impl Core {
             playlists: Mutex::new(None),
             me: OnceCell::new(),
             convo: Mutex::new(Convo::default()),
+            volume: Mutex::new(None),
         })
     }
 

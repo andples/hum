@@ -230,11 +230,20 @@ pub async fn execute(core: &Core, cmd: Cmd) -> Result<Outcome> {
             Outcome::cmd(format!("Repeat {mode}"))
         }
         Cmd::Volume(adj) => {
+            let mut last = core.volume.lock().await;
+            let recent = last.filter(|(at, _)| at.elapsed() < crate::core::VOLUME_MEMORY).map(|(_, v)| v);
             let target = match adj {
                 Adj::Abs(v) => v,
                 Adj::Rel(_) | Adj::Step(_) => {
-                    let s = state_or_err(core).await?;
-                    let cur = s["device"]["volume_percent"].as_i64().ok_or_else(|| anyhow!("this device has no volume control"))?;
+                    let cur = match recent {
+                        Some(v) => v,
+                        None => {
+                            let s = state_or_err(core).await?;
+                            s["device"]["volume_percent"]
+                                .as_i64()
+                                .ok_or_else(|| anyhow!("this device has no volume control"))?
+                        }
+                    };
                     let step = core.cfg.read().await.spotify.volume_step as i64;
                     cur + match adj {
                         Adj::Step(dir) => step * dir as i64,
@@ -245,6 +254,7 @@ pub async fn execute(core: &Core, cmd: Cmd) -> Result<Outcome> {
             };
             let target = target.clamp(0, 100) as u8;
             sp.volume(target).await?;
+            *last = Some((std::time::Instant::now(), target as i64));
             Outcome::cmd(format!("Volume {target}"))
         }
         Cmd::Seek(adj) => {

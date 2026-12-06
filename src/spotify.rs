@@ -310,6 +310,38 @@ impl Spotify {
         .ok_or_else(|| anyhow!("empty create-playlist response"))
     }
 
+    /// Change a playlist's name, description or visibility (fields left None are unchanged).
+    pub async fn update_playlist(
+        &self,
+        id: &str,
+        name: Option<&str>,
+        description: Option<&str>,
+        public: Option<bool>,
+    ) -> Result<()> {
+        let mut body = serde_json::Map::new();
+        if let Some(n) = name {
+            body.insert("name".into(), json!(n));
+        }
+        if let Some(d) = description {
+            body.insert("description".into(), json!(d));
+        }
+        if let Some(p) = public {
+            body.insert("public".into(), json!(p));
+        }
+        if body.is_empty() {
+            return Ok(());
+        }
+        self.req(Method::PUT, &format!("/playlists/{}", id_of(id)), &[], Some(Value::Object(body)))
+            .await?;
+        Ok(())
+    }
+
+    /// One playlist's summary fields, read fresh (not from the playlists cache).
+    pub async fn playlist(&self, id: &str) -> Result<Value> {
+        self.get(&format!("/playlists/{}", id_of(id)), &[("fields", "uri,name,public,collaborative,owner,items(total),tracks(total)".into())])
+            .await
+    }
+
     /// Appends in batches of 100, preserving order.
     pub async fn playlist_add(&self, id: &str, uris: &[String]) -> Result<()> {
         for chunk in uris.chunks(100) {

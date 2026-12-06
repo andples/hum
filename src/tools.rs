@@ -92,6 +92,17 @@ pub fn definitions() -> Vec<Value> {
             &["name"],
         ),
         tool(
+            "edit_playlist",
+            "Rename a playlist the user owns, change its description, or make it public or private. Returns the playlist as Spotify now reports it.",
+            json!({
+                "playlist": {"type": "string", "description": "Playlist URI or id."},
+                "name": {"type": "string"},
+                "description": {"type": "string"},
+                "public": {"type": "boolean"}
+            }),
+            &["playlist"],
+        ),
+        tool(
             "add_to_playlist",
             "Append tracks and/or whole albums to a playlist the user owns or collaborates on. Skips tracks already in it unless allow_duplicates.",
             json!({
@@ -296,6 +307,13 @@ pub async fn call(core: &Core, name: &str, input: &Value) -> Result<Value> {
             sp.playlist_add(&uri, &uris).await?;
             core.invalidate_playlists().await;
             Ok(json!({"uri": uri, "name": name, "tracks_added": uris.len()}))
+        }
+        "edit_playlist" => {
+            let id = input["playlist"].as_str().ok_or_else(|| anyhow!("playlist required"))?;
+            sp.update_playlist(id, input["name"].as_str(), input["description"].as_str(), input["public"].as_bool())
+                .await?;
+            core.invalidate_playlists().await;
+            Ok(spotify::slim_playlist(&sp.playlist(id).await?))
         }
         "add_to_playlist" => {
             let pl = input["playlist"].as_str().ok_or_else(|| anyhow!("playlist required"))?;
