@@ -33,6 +33,11 @@ final class BarModel: ObservableObject {
     @Published var caretToken = 0
     /// Bumped whenever the bar's height may change.
     @Published var layoutToken = 0
+    /// The most the part between the input and the footer may take before it scrolls (set
+    /// from the screen when the bar opens).
+    var maxBody: CGFloat = 600
+    /// The middle is taller than `maxBody`: show it in a scroll view.
+    @Published var scrolls = false { didSet { if scrolls != oldValue { bump() } } }
 
     /// A fixed command finished: the bar closes and shows `message` as a toast.
     var commandDone: ((String, Bool) -> Void)?
@@ -230,11 +235,16 @@ final class CommandBar: NSObject, NSWindowDelegate {
     func show(listening: Bool = false) {
         model.reset()
         model.listening = listening
-        guard let screen = activeScreen()?.visibleFrame else { return }
-        anchorTop = screen.minY + screen.height * 0.72
+        // Sol's placement (PanelManager.showWindow): centred, top edge 30% of the visible
+        // height above the middle, on the front window's screen.
+        guard let screen = frontWindowScreen()?.visibleFrame else { return }
+        anchorTop = floor(screen.midY + screen.height * 0.3)
+        // Input 56, footer 40, rules, and a margin above the Dock.
+        model.maxBody = max(120, anchorTop - screen.minY - 24 - 56 - 42)
         relayout()
-        panel.setFrameOrigin(NSPoint(x: screen.midX - Self.width / 2, y: anchorTop - panel.frame.height))
+        panel.setFrameOrigin(NSPoint(x: floor(screen.midX - Self.width / 2), y: anchorTop - panel.frame.height))
         let front = NSWorkspace.shared.frontmostApplication
+        panel.setIsVisible(true)
         panel.makeKeyAndOrderFront(nil)
         debugLog("bar show: key \(panel.isKeyWindow) active \(NSApp.isActive) front \(front?.localizedName ?? "-") frame \(panel.frame) screen \(panel.screen?.frame ?? .zero) visible \(panel.isVisible) onActiveSpace \(panel.isOnActiveSpace) alpha \(panel.alphaValue) fit \(hosting.fittingSize)")
         if let field = hosting.firstDescendant(of: NSTextField.self) { panel.makeFirstResponder(field) }
@@ -249,12 +259,13 @@ final class CommandBar: NSObject, NSWindowDelegate {
         if panel.isVisible { debugLog("bar hide: key \(panel.isKeyWindow) front \(NSWorkspace.shared.frontmostApplication?.localizedName ?? "-")") }
         poll?.invalidate()
         poll = nil
-        panel.orderOut(nil)
+        panel.setIsVisible(false)
         model.listening = false
     }
 
     /// Keeps the top edge still while the list grows and shrinks.
     func relayout() {
+        BarMiddle.updateScroll(model, colors: Settings.shared.colors)
         hosting.layoutSubtreeIfNeeded()
         let h = hosting.fittingSize.height
         guard abs(h - panel.frame.height) > 0.5 else { return }
@@ -303,6 +314,64 @@ struct BarView: View {
             .padding(.horizontal, 20)
             .frame(height: 56)
 
+            // Everything between the input and the footer scrolls once the bar reaches the
+            // bottom of the screen.
+            // Everything between the input and the footer scrolls once the bar would run past
+            // the bottom of the screen. The hidden copy gives the natural height.
+            if model.scrolls {
+                ScrollView { BarMiddle(model: model, colors: c) }
+                    .frame(height: model.maxBody)
+            } else {
+                BarMiddle(model: model, colors: c)
+            }
+
+            rule(c)
+            HStack(spacing: 16) {
+                NowPlaying(state: model.state, at: model.stateAt, colors: c)
+                ForEach(Array(hints.enumerated()), id: \.offset) { _, h in
+                    KeyHint(label: h.0, keys: h.1, primary: h.2, colors: c)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.leading, 6)
+            .frame(height: 40)
+        }
+        .frame(width: CommandBar.width)
+        .background(PanelBackground(colors: c, radius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
+            .strokeBorder(Color(c.muted).opacity(0.28), lineWidth: 1))
+        .environment(\.colorScheme, c.dark ? .dark : .light)
+        .onChange(of: model.layoutToken) { _, _ in DispatchQueue.main.async { (NSApp.delegate as? AppDelegate)?.bar.relayout() } }
+    }
+
+    /// The footer's actions, Sol style: label, keys, and the Return action in the accent colour.
+    private var hints: [(String, [String], Bool)] {
+        switch model.mode {
+        case .input:
+            guard !model.text.trimmingCharacters(in: .whitespaces).isEmpty else { return [] }
+            let ask = model.selected.map { model.items.indices.contains($0) && model.items[$0].kind == "agent" } ?? true
+            return (model.items.isEmpty ? [] : [("Complete", ["⇥"], false)]) + [(ask ? "Ask" : "Run", ["↩"], true)]
+        case .history:
+            return model.historySel == nil ? [] : [("Edit", ["⇥"], false), ("Run", ["↩"], true)]
+        case .result:
+            return [("Close", ["esc"], false)]
+        }
+    }
+
+    private func rule(_ c: Colors) -> some View {
+        Rectangle().fill(Color(c.muted).opacity(0.25)).frame(height: 1)
+    }
+}
+
+/// Everything between the input and the footer. Measured on its own so the bar knows when
+/// to put it in a scroll view (`BarModel.scrolls`).
+struct BarMiddle: View {
+    @ObservedObject var model: BarModel
+    let colors: Colors
+
+    var body: some View {
+        let c = colors
+        VStack(spacing: 0) {
             switch model.mode {
             case .input:
                 if !model.items.isEmpty {
@@ -349,41 +418,21 @@ struct BarView: View {
                 }
             }
 
-            rule(c)
-            HStack(spacing: 16) {
-                NowPlaying(state: model.state, at: model.stateAt, colors: c)
-                ForEach(Array(hints.enumerated()), id: \.offset) { _, h in
-                    KeyHint(label: h.0, keys: h.1, primary: h.2, colors: c)
-                }
-            }
-            .padding(.horizontal, 14)
-            .padding(.leading, 6)
-            .frame(height: 40)
         }
-        .frame(width: CommandBar.width)
-        .background(PanelBackground(colors: c, radius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
-            .strokeBorder(Color(c.muted).opacity(0.28), lineWidth: 1))
-        .environment(\.colorScheme, c.dark ? .dark : .light)
-        .onChange(of: model.layoutToken) { _, _ in DispatchQueue.main.async { (NSApp.delegate as? AppDelegate)?.bar.relayout() } }
+        .frame(maxWidth: .infinity)
     }
 
-    /// The footer's actions, Sol style: label, keys, and the Return action in the accent colour.
-    private var hints: [(String, [String], Bool)] {
-        switch model.mode {
-        case .input:
-            guard !model.text.trimmingCharacters(in: .whitespaces).isEmpty else { return [] }
-            let ask = model.selected.map { model.items.indices.contains($0) && model.items[$0].kind == "agent" } ?? true
-            return (model.items.isEmpty ? [] : [("Complete", ["⇥"], false)]) + [(ask ? "Ask" : "Run", ["↩"], true)]
-        case .history:
-            return model.historySel == nil ? [] : [("Edit", ["⇥"], false), ("Run", ["↩"], true)]
-        case .result:
-            return [("Close", ["esc"], false)]
-        }
-    }
 
     private func rule(_ c: Colors) -> some View {
         Rectangle().fill(Color(c.muted).opacity(0.25)).frame(height: 1)
+    }
+
+    /// Sets `model.scrolls` from the middle's natural height at the bar's width.
+    @MainActor static func updateScroll(_ model: BarModel, colors: Colors) {
+        let probe = NSHostingController(rootView: BarMiddle(model: model, colors: colors).frame(width: CommandBar.width))
+        let h = probe.sizeThatFits(in: NSSize(width: CommandBar.width, height: 100_000)).height
+        let scrolls = h > model.maxBody
+        if scrolls != model.scrolls { model.scrolls = scrolls }
     }
 }
 
@@ -472,8 +521,6 @@ private struct Output: View {
     var usage: RunUsage? = nil
     var mono = false
     let colors: Colors
-    static let maxHeight: CGFloat = 380
-    static let textWidth: CGFloat = CommandBar.width - 36
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -495,17 +542,12 @@ private struct Output: View {
                 .foregroundStyle(Color(colors.muted))
             }
             if !message.isEmpty {
-                let h = Self.height(message, mono: mono)
-                ScrollView {
-                    Text(message)
-                        .font(mono ? .system(size: 12.5, design: .monospaced) : .system(size: 14))
-                        .foregroundStyle(Color(failed ? colors.error : colors.foreground))
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .scrollIndicators(h > Self.maxHeight ? .automatic : .never)
-                .frame(height: min(h, Self.maxHeight))
+                Text(message)
+                    .font(mono ? .system(size: 12.5, design: .monospaced) : .system(size: 14))
+                    .foregroundStyle(Color(failed ? colors.error : colors.foreground))
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             if let usage {
                 Text(usage.label)
@@ -516,14 +558,6 @@ private struct Output: View {
         .padding(.horizontal, 18)
         .padding(.vertical, 12)
         .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    static func height(_ s: String, mono: Bool = false) -> CGFloat {
-        let font = mono ? NSFont.monospacedSystemFont(ofSize: 12.5, weight: .regular) : NSFont.systemFont(ofSize: 14)
-        let r = (s as NSString).boundingRect(with: NSSize(width: textWidth, height: .greatestFiniteMagnitude),
-                                             options: [.usesLineFragmentOrigin, .usesFontLeading],
-                                             attributes: [.font: font])
-        return ceil(r.height) + 6
     }
 }
 

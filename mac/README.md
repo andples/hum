@@ -25,6 +25,9 @@ HUM_TEST_SOCKET=~/.local/state/hum/hum.sock swift test   # plus a test against t
   type (`play al…` → `play album`) with their inputs; `/` lists them all. The footer shows now playing (polls `status` every 2 s while open).
 - **History:** with nothing typed, the bar lists recent runs (`history`). ↑↓ select one and show
   its full reply and steps; Return runs it again; Tab puts it in the input.
+- **Placement:** as Sol's `PanelManager`: 700 wide, centred, top edge 30% of the visible height
+  above the middle, on the screen of the front window; AppKit's own panel animation on show
+  and hide. Content that would run past the bottom of the screen scrolls.
 - **Results:** a fixed command closes the bar and shows a toast near the bottom of the screen.
   An agent run (or skill) keeps the bar open with its steps, the full reply (scrolling when
   long) and its tokens and cost. `usage` shows its table in the bar. Hotkey results always use

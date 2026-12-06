@@ -61,6 +61,13 @@ enum Snapshot {
         res.state = model.state
         res.run?.usage = RunUsage(tokens: 61_400, cost: 0.14)
         write(BarView(model: res), to: dir + "/bar-result.png")
+        let long = BarModel(client: client)
+        long.maxBody = 300
+        long.run = .init(input: "my taste", steps: (1...7).map { "step \($0)" },
+                         message: Array(repeating: "core: a long line of analysis that keeps going to fill the width of the bar.", count: 14).joined(separator: "\n"),
+                         working: false)
+        long.state = model.state
+        write(BarView(model: long), to: dir + "/bar-long.png")
         let use = BarModel(client: client)
         use.run = .init(input: "usage", message: "         cost      in    out  calls\n24h     $0.31   92.4k   1.2k     11\n7d      $1.84  611.0k   8.4k     64\n30d     $3.02    1.02M  14.1k    113\nall     $3.02    1.02M  14.1k    113",
                         working: false, mono: true)
@@ -69,12 +76,18 @@ enum Snapshot {
         exit(0)
     }
 
+    private static func write(_ view: BarView, to path: String) {
+        BarMiddle.updateScroll(view.model, colors: Settings.shared.colors)
+        write(AnyView(view), to: path)
+    }
+
     private static func write<V: View>(_ view: V, to path: String) {
         let host = NSHostingView(rootView: view.padding(30).background(Color.gray.opacity(0.5)))
         host.frame = NSRect(origin: .zero, size: host.fittingSize)
         let window = NSWindow(contentRect: host.frame, styleMask: .borderless, backing: .buffered, defer: false)
         window.contentView = host
         host.layoutSubtreeIfNeeded()
+
         host.display()
         guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return }
         host.cacheDisplay(in: host.bounds, to: rep)

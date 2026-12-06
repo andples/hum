@@ -62,11 +62,34 @@ func makePanel(_ size: NSSize, key: Bool) -> NSPanel {
     p.backgroundColor = .clear
     p.hasShadow = true
     p.level = .floating
-    p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
     p.isReleasedWhenClosed = false
     p.hidesOnDeactivate = false
-    p.animationBehavior = .none
+    if key {
+        // As Sol's Panel: AppKit's own show/hide animation for a titled panel.
+        p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        p.animationBehavior = .default
+    } else {
+        p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+        p.animationBehavior = .none
+    }
     return p
+}
+
+/// The screen of the frontmost app's front window, as Sol picks it; else the pointer's.
+/// Reads window bounds from the window server, which needs no Accessibility permission.
+func frontWindowScreen() -> NSScreen? {
+    guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
+          let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+            as? [[String: Any]] else { return activeScreen() }
+    for w in list where (w[kCGWindowOwnerPID as String] as? pid_t) == pid && (w[kCGWindowLayer as String] as? Int) == 0 {
+        guard let b = w[kCGWindowBounds as String] as? [String: CGFloat],
+              let x = b["X"], let y = b["Y"], let width = b["Width"], let height = b["Height"] else { continue }
+        // Window-server coordinates run down from the top of the main screen.
+        let top = NSScreen.screens.first?.frame.maxY ?? 0
+        let mid = NSPoint(x: x + width / 2, y: top - (y + height / 2))
+        if let s = NSScreen.screens.first(where: { NSMouseInRect(mid, $0.frame, false) }) { return s }
+    }
+    return activeScreen()
 }
 
 /// The screen with the pointer, where panels appear.
