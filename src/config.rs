@@ -172,7 +172,7 @@ instructions = ""
 "ctrl+alt+up" = "vol +"
 "ctrl+alt+down" = "vol -"
 "ctrl+alt+l" = "like"
-"cmd+alt+m" = ":bar"
+"ctrl+alt+m" = ":bar"
 # Hold to talk.
 "ctrl+alt+v" = ":voice"
 
