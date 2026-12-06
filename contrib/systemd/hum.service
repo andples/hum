@@ -1,0 +1,11 @@
+[Unit]
+Description=hum Spotify control daemon
+After=network-online.target
+
+[Service]
+ExecStart=%h/.cargo/bin/hum daemon
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

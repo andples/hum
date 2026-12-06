@@ -1,0 +1,95 @@
+# hum — design
+
+Control Spotify without the Spotify app. You get global hotkeys, a command bar with
+autocomplete, and an agent for anything that isn't a fixed command ("make a playlist of
+every Kendrick studio album"). A local player daemon replaces the official app.
+
+Working name. Rename freely.
+
+## Pieces
+
+```
+ hotkeys / command bar / voice           (Mac: Swift menu-bar app; Linux: later)
+            │  JSON lines over a Unix socket
+            ▼
+ hum daemon  ── fixed commands ──────────►  Spotify Web API  ──►  active device
+ (Rust)      ── free text ──► agent ─────►  (same tools)         (spotify_player,
+             ── hum mcp (stdio) for Claude Code / claude -p        phone, anything)
+```
+
+- **`hum` (Rust, this repo)** is one binary: CLI, daemon, MCP server and agent. It runs
+  on macOS and Linux.
+- **Player:** [spotify_player](https://github.com/aome510/spotify-player) running as a
+  daemon (`spotify_player -d`). It is a librespot-based Spotify Connect device, so hum
+  drives it through the Web API like any other device. hum never plays audio itself.
+- **Front ends:** a Mac menu-bar app (Swift) first. On Linux, Hyprland binds call
+  `hum run …` until a front end exists.
+
+## Two paths for input
+
+1. **Fixed commands.** They are instant, deterministic and use no LLM:
+   `toggle`, `next`, `vol 40`, `like`, `add to Gym`, `play spotify:track:…`. Autocomplete
+   only ever suggests fixed commands. Search results come back as completions that carry
+   a URI, so choosing "HUMBLE. — Kendrick Lamar" runs `play spotify:track:…`.
+2. **The agent.** Anything that doesn't parse as a fixed command, or anything starting
+   with `?`, goes to Claude with a set of Spotify tools. The daemon keeps the
+   conversation for a few minutes, so follow-ups like "now add the deluxe tracks too"
+   work.
+
+Free text such as `play my top song of last year` is not a fixed command, because
+`play <text>` only accepts a URI. It goes to the agent.
+
+## Agent backends
+
+| backend | auth | speed | cost |
+|---|---|---|---|
+| `api` (default) | Anthropic API key (`api_key_cmd` or env var) | fastest | API credit |
+| `claude-cli` | the logged-in `claude` CLI (Max plan) | adds a few seconds of start-up | plan usage |
+
+Both use the same tool set. `api` runs the loop in-process. `claude-cli` runs
+`claude -p` with `hum mcp` attached as its only tool source.
+
+The default model is `claude-opus-5-5` at effort `low`. `claude-haiku-5-5` is cheaper
+and faster, and is a one-line config change.
+
+## Spotify constraints (Development Mode, Feb 2026 rules)
+
+- You need your own developer app, and its owner needs Premium. The app allows at most
+  5 users.
+- Auth is OAuth PKCE (no client secret), with a loopback redirect
+  `http://127.0.0.1:<port>/callback`.
+- Removed endpoints: artist top tracks, batch `GET /tracks|albums|artists`, browse, other
+  users' profiles and playlists.
+- Playlist items moved to `/playlists/{id}/items`. Create is now `POST /me/playlists`.
+  Save and like go through `PUT|DELETE /me/library?uris=`, which takes URIs, max 40.
+- Search returns at most 10 results per page.
+- Contents of playlists you don't own can't be read. Spotify's generated playlists
+  (Wrapped "Top Songs 20xx", mixes) are therefore out of reach. "Top song of last year"
+  means `me/top` with `long_term` (about one year).
+
+## Layout
+
+```
+src/
+  main.rs      CLI (clap)
+  paths.rs     config/state/socket locations
+  config.rs    ~/.config/hum/config.toml
+  auth.rs      PKCE login, token storage + refresh
+  spotify.rs   Web API client (only the endpoints we use)
+  commands.rs  fixed-command grammar, execution, completion
+  keys.rs      hotkey spec parsing + Hyprland export
+  tools.rs     agent tool definitions + dispatch (shared by agent and MCP)
+  agent.rs     Claude loop (api) and claude -p backend
+  mcp.rs       stdio MCP server
+  ipc.rs       socket protocol types + client
+  daemon.rs    socket server, agent memory, caches
+```
+
+## Milestones
+
+- **M1 (this repo, done):** Rust core: CLI, daemon, protocol, fixed commands, completion,
+  agent (both backends), MCP, hotkey config, Hyprland export.
+- **M2:** Mac menu-bar app: hotkeys, command bar, voice. See
+  `docs/handoffs/2026-12-06-mac-app.md`.
+- **M3:** Linux front end, using the Mac app as the baseline.
+- Later ideas, not commitments: now-playing push events, lyrics, Homebrew/AUR packaging.
