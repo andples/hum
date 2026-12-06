@@ -30,7 +30,10 @@ pub enum Cmd {
     Volume(Adj),
     Seek(Adj),
     PlayUri(String),
+    /// `play kid cudi`: search, and play the clear best match. No clear match goes to the agent.
+    PlaySearch(String),
     Queue(String),
+    QueueSearch(String),
     /// Playlist name or URI.
     Playlist(String),
     AddTo(String),
@@ -125,8 +128,14 @@ pub fn parse(input: &str) -> Option<Cmd> {
         ("vol" | "volume", a) => Cmd::Volume(parse_adj(a, false)?),
         ("mute", "") => Cmd::Volume(Adj::Abs(0)),
         ("seek", a) if !a.is_empty() => Cmd::Seek(parse_adj(a, true)?),
-        ("play", _) => Cmd::PlayUri(to_uri(arg)?),
-        ("queue", _) => Cmd::Queue(to_uri(arg).filter(|u| spotify::uri_kind(u) == Some("track"))?),
+        ("play", _) => match to_uri(arg) {
+            Some(u) => Cmd::PlayUri(u),
+            None => Cmd::PlaySearch(arg.to_string()),
+        },
+        ("queue", _) => match to_uri(arg) {
+            Some(u) => Cmd::Queue(Some(u).filter(|u| spotify::uri_kind(u) == Some("track"))?),
+            None => Cmd::QueueSearch(arg.to_string()),
+        },
         ("playlist", a) if !a.is_empty() => Cmd::Playlist(arg.to_string()),
         ("add", _) => Cmd::AddTo(strip_word(arg, "to")?.to_string()),
         ("remove", _) => Cmd::RemoveFrom(strip_word(arg, "from")?.to_string()),
@@ -286,7 +295,7 @@ pub async fn execute(core: &Core, cmd: Cmd) -> Result<Outcome> {
             let t = sp.track(&uri).await.unwrap_or(Value::Null);
             Outcome::cmd(format!("Queued {}", if t.is_null() { uri } else { track_label(&t) }))
         }
-        Cmd::Playlist(_) | Cmd::AddTo(_) | Cmd::RemoveFrom(_) | Cmd::Device(_) => {
+        Cmd::Playlist(_) | Cmd::AddTo(_) | Cmd::RemoveFrom(_) | Cmd::Device(_) | Cmd::PlaySearch(_) | Cmd::QueueSearch(_) => {
             bail!("unresolved argument (internal)")
         }
         Cmd::Devices => {
@@ -382,6 +391,59 @@ pub async fn play_uri(core: &Core, uri: &str) -> Result<String> {
 }
 
 // ---- matching ----
+
+/// Lower case, punctuation dropped: `DAMN.` → `damn`, `m.A.A.d` → `maad`.
+fn norm(s: &str) -> String {
+    let t: String = s.to_lowercase().chars().filter(|c| c.is_alphanumeric() || c.is_whitespace()).collect();
+    t.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Every query word starts a word of `hay`.
+fn all_words(hay: &str, q: &str) -> bool {
+    let words: Vec<&str> = hay.split(' ').collect();
+    !q.is_empty() && q.split(' ').all(|w| words.iter().any(|h| h.starts_with(w)))
+}
+
+/// The search result `play <q>` should play without asking the agent: a name that is exactly
+/// what was typed (your own playlists first, then Spotify's top artist, album or track, in
+/// that order), else a track or album whose name and artist contain every typed word.
+/// `res` is a search response; `mine` the user's playlists (slim). Returns (item, kind).
+pub fn best_match(res: &Value, mine: &[Value], q: &str, tracks_only: bool) -> Option<(Value, &'static str)> {
+    let q = norm(q);
+    if q.is_empty() {
+        return None;
+    }
+    let items = |key: &str| res[key]["items"].as_array().cloned().unwrap_or_default().into_iter().filter(|v| v.is_object());
+    let name = |v: &Value| norm(v["name"].as_str().unwrap_or(""));
+    let with_artists = |v: &Value| {
+        let a: Vec<&str> = v["artists"].as_array().into_iter().flatten().filter_map(|a| a["name"].as_str()).collect();
+        norm(&format!("{} {}", v["name"].as_str().unwrap_or(""), a.join(" ")))
+    };
+    let order: &[(&str, &'static str)] =
+        if tracks_only { &[("tracks", "track")] } else { &[("artists", "artist"), ("albums", "album"), ("tracks", "track")] };
+    if !tracks_only && let Some(p) = mine.iter().find(|p| name(p) == q) {
+        return Some((p.clone(), "playlist"));
+    }
+    // Only Spotify's top result of each type: "humble" has a lesser-known album called
+    // Humble, but its top album is DAMN., and its top track HUMBLE. is the exact match.
+    for (key, kind) in order {
+        if let Some(v) = items(key).take(1).find(|v| name(v) == q) {
+            return Some((v, kind));
+        }
+    }
+    let loose: &[(&str, &'static str)] = if tracks_only { &[("tracks", "track")] } else { &[("tracks", "track"), ("albums", "album")] };
+    for (key, kind) in loose {
+        if let Some(v) = items(key).take(5).find(|v| all_words(&with_artists(v), &q)) {
+            return Some((v, kind));
+        }
+    }
+    None
+}
+
+/// "HUMBLE. — Kendrick Lamar", "Kid Cudi", "DAMN. — Kendrick Lamar".
+pub fn match_label(v: &Value) -> String {
+    if v["artists"].is_array() { track_label(v) } else { v["name"].as_str().unwrap_or("?").to_string() }
+}
 
 /// Higher is better. None = no match.
 pub fn score(name: &str, q: &str) -> Option<u32> {
@@ -555,6 +617,24 @@ async fn complete_fixed(core: &Core, raw: &str) -> Result<Vec<Completion>> {
                     out.push(item(&verb, v, kind, &detail));
                 }
             }
+            // What Return would play goes first.
+            let mine = if tracks_only { vec![] } else { core.playlists().await.unwrap_or_default() };
+            if let Some((best, _)) = best_match(&res, &mine, arg_trim, tracks_only) {
+                let target = format!("{verb} {}", best["uri"].as_str().unwrap_or(""));
+                if let Some(i) = out.iter().position(|c| c.replace == target) {
+                    let c = out.remove(i);
+                    out.insert(0, c);
+                }
+            } else {
+                // No clear match: Return asks the agent, as `run` would.
+                out.insert(0, Completion {
+                    label: raw.trim().to_string(),
+                    detail: "ask".into(),
+                    kind: "agent",
+                    replace: format!("? {}", raw.trim()),
+                    run: true,
+                });
+            }
         }
         "playlist" | "add to" | "remove from" => {
             let mine_only = verb != "playlist";
@@ -677,7 +757,7 @@ mod tests {
 
     #[test]
     fn free_text_is_not_a_command() {
-        assert_eq!(parse("play my top song of last year"), None);
+        assert_eq!(parse("play my top song of last year"), Some(Cmd::PlaySearch("my top song of last year".into())));
         assert_eq!(parse("find kendrick's discography"), None);
         assert_eq!(parse("vol loud"), None);
         assert_eq!(parse("add"), None);
@@ -710,6 +790,30 @@ mod tests {
         assert!(matches!(pick(&items, "night"), Resolved::Many(v) if v.len() == 2));
         assert!(matches!(pick(&items, "zzz"), Resolved::None));
         assert!(matches!(pick(&items, "spotify:playlist:9"), Resolved::One(v) if v["uri"] == "spotify:playlist:9"));
+    }
+
+    #[test]
+    fn best_matches() {
+        let res = json!({
+            "artists": {"items": [{"name": "Kid Cudi", "uri": "a1"}, {"name": "Kid Cudi Tribute", "uri": "a2"}]},
+            "albums": {"items": [{"name": "DAMN.", "uri": "al1", "artists": [{"name": "Kendrick Lamar"}]}]},
+            "tracks": {"items": [
+                {"name": "Pursuit of Happiness", "uri": "t1", "artists": [{"name": "Kid Cudi"}]},
+                {"name": "HUMBLE.", "uri": "t2", "artists": [{"name": "Kendrick Lamar"}]}
+            ]},
+            "playlists": {"items": []}
+        });
+        let mine = vec![json!({"name": "Gym", "uri": "p1"})];
+        let other = json!({"albums": {"items": [{"name": "Ok", "uri": "x"}, {"name": "Humble", "uri": "al2", "artists": []}]},
+            "tracks": {"items": [{"name": "HUMBLE.", "uri": "t2", "artists": [{"name": "Kendrick Lamar"}]}]}});
+        assert_eq!(best_match(&other, &[], "humble", false).map(|(v, _)| v["uri"].clone()), Some(json!("t2")));
+        let uri = |q: &str, t: bool| best_match(&res, &mine, q, t).map(|(v, k)| format!("{k} {}", v["uri"].as_str().unwrap()));
+        assert_eq!(uri("kid cudi", false).as_deref(), Some("artist a1"));
+        assert_eq!(uri("Damn", false).as_deref(), Some("album al1"));
+        assert_eq!(uri("humble kendrick", false).as_deref(), Some("track t2"));
+        assert_eq!(uri("pursuit cudi", true).as_deref(), Some("track t1"));
+        assert_eq!(uri("gym", false).as_deref(), Some("playlist p1"));
+        assert_eq!(uri("my top song of last year", false), None);
     }
 
     #[test]

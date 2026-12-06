@@ -122,6 +122,25 @@ impl Core {
         match parsed {
             Some(Cmd::Ask(q)) if q.is_empty() => bail!("ask what?"),
             Some(Cmd::Ask(q)) => to_agent(q).await,
+            Some(Cmd::PlaySearch(q)) | Some(Cmd::QueueSearch(q)) if !q.is_empty() => {
+                let tracks_only = input.to_lowercase().starts_with("queue");
+                match self.search_match(&q, tracks_only).await? {
+                    Some((v, kind)) => {
+                        let uri = v["uri"].as_str().unwrap_or_default().to_string();
+                        let label = commands::match_label(&v);
+                        if tracks_only {
+                            self.sp.queue_add(&uri).await?;
+                            Ok(Outcome::cmd(format!("Queued {label}")))
+                        } else {
+                            commands::play_uri(self, &uri).await?;
+                            let what = if kind == "track" { String::new() } else { format!(" ({kind})") };
+                            Ok(Outcome::cmd(format!("Playing {label}{what}")))
+                        }
+                    }
+                    None if fallback => to_agent(input.clone()).await,
+                    None => bail!("no clear match for '{q}'"),
+                }
+            }
             Some(cmd) => {
                 let Some(arg) = commands::needs_resolution(&cmd) else {
                     return commands::execute(self, cmd).await;
@@ -137,6 +156,14 @@ impl Core {
             None if fallback => to_agent(input.clone()).await,
             None => bail!("unknown command: {input}"),
         }
+    }
+
+    /// The clear best search result for `play <q>` / `queue <q>`, if there is one.
+    pub async fn search_match(&self, q: &str, tracks_only: bool) -> Result<Option<(Value, &'static str)>> {
+        let types = if tracks_only { "track" } else { "track,artist,album" };
+        let res = self.sp.search(q, types, 5, 0).await?;
+        let mine = if tracks_only { vec![] } else { self.playlists().await.unwrap_or_default() };
+        Ok(commands::best_match(&res, &mine, q, tracks_only))
     }
 
     async fn candidates(&self, cmd: &Cmd) -> Result<Vec<Value>> {
