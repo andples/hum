@@ -1,0 +1,44 @@
+# hum for macOS
+
+A menu-bar app on top of `hum daemon`: global hotkeys, a command bar with autocomplete, and
+hold-to-talk voice. It speaks [docs/PROTOCOL.md](../docs/PROTOCOL.md) and nothing else.
+
+```
+./build.sh             # build/Hum.app (universal, signed with your Apple Development identity)
+./build.sh --install   # copy to /Applications and relaunch
+swift test             # HumKit unit tests
+HUM_TEST_SOCKET=~/.local/state/hum/hum.sock swift test   # plus a test against the live daemon
+```
+
+## Behaviour
+
+- **Daemon:** launchd owns it (`contrib/launchd/install.sh`). If `ping` fails at start-up the app
+  runs `launchctl kickstart`, and without a LaunchAgent it starts `hum daemon` itself
+  (`~/.cargo/bin/hum`, Homebrew, or PATH). One connection, replies matched by id, reconnects.
+- **Hotkeys:** from the daemon's `keys` method (`platform: mac`). Carbon `RegisterEventHotKey`,
+  so no Accessibility permission. Letters follow the active keyboard layout. Front-end actions:
+  `:bar` toggles the command bar, `:voice` is hold to talk. The app re-reads keys when
+  `config.toml` changes (it polls the file, through the dotfiles symlink) or from Reload Config.
+- **Command bar:** typing sends `complete` (120 ms debounce). The first completion is selected
+  unless it's the agent suggestion. ↑↓ move, Tab takes the selected text, Return runs the
+  selection when it's complete or the typed text otherwise, Esc closes. The footer shows now
+  playing (polls `status` every 2 s while open).
+- **Results:** a toast near the bottom of the screen. Agent runs show each tool's `detail` while
+  they work.
+- **Voice:** Speech framework, on device when supported. The live transcript fills the bar and is
+  sent to `run` unchanged on release.
+- **Menu bar:** an icon that changes with playback (polls every 10 s). Click opens the bar;
+  right-click has Reload Config, Settings and Quit.
+
+## Theme
+
+Settings → Theme: **utheme** (default), System, Dark or Light. With utheme, hum follows it live
+through utheme's client protocol (the same `ThemeFollower` as Leap, Peek and Dockless) and
+shows up in `utheme clients`. Without utheme installed it looks like Dark. The other choices
+take an accent colour and a background opacity.
+
+Palette roles: `background`, `foreground`, `muted`, `accent`, `selection_background`
+(selected row), `red` (errors).
+
+`HUM_SNAPSHOT=/some/dir build/Hum.app/Contents/MacOS/Hum` renders the bar with sample data to
+PNGs and quits.

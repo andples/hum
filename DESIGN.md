@@ -13,15 +13,16 @@ Working name. Rename freely.
             │  JSON lines over a Unix socket
             ▼
  hum daemon  ── fixed commands ──────────►  Spotify Web API  ──►  active device
- (Rust)      ── free text ──► agent ─────►  (same tools)         (spotify_player,
+ (Rust)      ── free text ──► agent ─────►  (same tools)         (spotifyd,
              ── hum mcp (stdio) for Claude Code / claude -p        phone, anything)
 ```
 
 - **`hum` (Rust, this repo)** is one binary: CLI, daemon, MCP server and agent. It runs
   on macOS and Linux.
-- **Player:** [spotify_player](https://github.com/aome510/spotify-player) running as a
-  daemon (`spotify_player -d`). It is a librespot-based Spotify Connect device, so hum
-  drives it through the Web API like any other device. hum never plays audio itself.
+- **Player:** [spotifyd](https://github.com/Spotifyd/spotifyd), headless, run by launchd on
+  macOS (`contrib/launchd`). It is a librespot-based Spotify Connect device, so hum drives it
+  through the Web API like any other device. hum never plays audio itself. Chosen over
+  spotify_player because hum only needs a backend, not a TUI.
 - **Front ends:** a Mac menu-bar app (Swift) first. On Linux, Hyprland binds call
   `hum run …` until a front end exists.
 
@@ -89,7 +90,7 @@ src/
 
 - **M1 (this repo, done):** Rust core: CLI, daemon, protocol, fixed commands, completion,
   agent (both backends), MCP, hotkey config, Hyprland export.
-- **M2:** Mac menu-bar app: hotkeys, command bar, voice. See
-  `docs/handoffs/2026-12-06-mac-app.md`.
+- **M2 (built, `mac/`):** Mac menu-bar app: hotkeys, command bar, voice, utheme theming.
+  Playback not yet checked against real Spotify.
 - **M3:** Linux front end, using the Mac app as the baseline.
 - Later ideas, not commitments: now-playing push events, lyrics, Homebrew/AUR packaging.

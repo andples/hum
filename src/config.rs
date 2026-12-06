@@ -144,8 +144,8 @@ pub const TEMPLATE: &str = r#"# hum config. Lives in ~/.config/hum/config.toml o
 # Redirect URI to register there: http://127.0.0.1:8898/callback
 client_id = ""
 redirect_port = 8898
-# Device to wake when nothing is active (part of its name), e.g. spotify_player's device.
-device = "spotify-player"
+# Device to wake when nothing is active (part of its name), e.g. spotifyd's device_name.
+device = "hum"
 volume_step = 5
 
 [agent]
@@ -166,13 +166,15 @@ instructions = ""
 # Hotkey = command. Modifiers: cmd (= super on Linux), ctrl, alt (= opt), shift.
 # Values starting with ":" are front-end actions (e.g. ":bar", ":voice").
 [keys]
-"cmd+alt+space" = "toggle"
-"cmd+alt+right" = "next"
-"cmd+alt+left" = "prev"
-"cmd+alt+up" = "vol +"
-"cmd+alt+down" = "vol -"
-"cmd+alt+l" = "like"
-"cmd+alt+p" = ":bar"
+"ctrl+alt+space" = "toggle"
+"ctrl+alt+right" = "next"
+"ctrl+alt+left" = "prev"
+"ctrl+alt+up" = "vol +"
+"ctrl+alt+down" = "vol -"
+"ctrl+alt+l" = "like"
+"ctrl+alt+p" = ":bar"
+# Hold to talk.
+"ctrl+alt+v" = ":voice"
 
 [keys_mac]
 
@@ -191,7 +193,8 @@ mod tests {
         let c = Config::parse(TEMPLATE).unwrap();
         assert_eq!(c.spotify.redirect_port, 8898);
         assert_eq!(c.agent.backend, Backend::Api);
-        assert_eq!(c.keys.get("cmd+alt+right").unwrap(), "next");
+        assert_eq!(c.keys.get("ctrl+alt+right").unwrap(), "next");
+        assert_eq!(c.keys.get("ctrl+alt+v").unwrap(), ":voice");
     }
 
     #[test]

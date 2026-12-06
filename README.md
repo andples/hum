@@ -5,7 +5,7 @@ Claude agent for anything else. Examples: "play my top song of last year", or "m
 playlist of every Kendrick Lamar studio album".
 
 Status: the Rust core (CLI, daemon, agent, MCP) works on macOS and Linux. The Mac menu-bar
-app is next. See [DESIGN.md](DESIGN.md).
+app is in [`mac/`](mac/). See [DESIGN.md](DESIGN.md).
 
 ## Setup
 
@@ -13,21 +13,27 @@ app is next. See [DESIGN.md](DESIGN.md).
    - Redirect URI: `http://127.0.0.1:8898/callback`
    - API: Web API
    - Your account needs Premium (a Development Mode requirement).
-2. **Player.** Install [spotify_player](https://github.com/aome510/spotify-player) and run it
-   as a daemon:
+2. **Player.** [spotifyd](https://github.com/Spotifyd/spotifyd), a headless Spotify Connect
+   device. hum controls it through the Web API, so any other Connect device (phone, speaker,
+   the Spotify app) works too.
    ```
-   brew install spotify_player        # or: cargo install spotify_player / pacman -S spotify-player
-   spotify_player -d                  # first run: `spotify_player authenticate`
+   brew install spotifyd              # Linux: pacman -S spotifyd
    ```
-   Any other Spotify Connect device (phone, speaker) works too.
+   On macOS, `contrib/launchd/install.sh` (step 3) writes its config and runs it. Then log it in:
+   ```
+   spotifyd authenticate --config-path ~/.config/spotifyd/spotifyd.conf
+   ```
 3. **hum.**
    ```
    cargo install --path .
    hum init                           # writes ~/.config/hum/config.toml
    $EDITOR ~/.config/hum/config.toml  # client_id, device, agent key command
    hum login
-   hum daemon &                       # optional: keeps caches + agent memory, fast replies
+   contrib/launchd/install.sh         # macOS: hum daemon + spotifyd as LaunchAgents
    ```
+   Without a service, `hum daemon &` works too.
+4. **Mac app.** `mac/build.sh --install` builds `Hum.app` into /Applications. See
+   [mac/README.md](mac/README.md).
 
 ## Use
 
@@ -63,11 +69,21 @@ claude mcp add hum -- hum mcp
 They live in `[keys]` in the config, shared across machines, with per-OS overrides in
 `[keys_mac]` / `[keys_linux]`.
 
-- On macOS the menu-bar app reads them.
+- On macOS the menu-bar app reads them. `:bar` opens the command bar, `:voice` is hold to talk.
 - On Linux, generate Hyprland binds and source them from `hyprland.conf`:
   ```
   hum keys --hyprland > ~/.config/hypr/hum.conf
   ```
+
+## macOS services
+
+```
+contrib/launchd/install.sh              # hum daemon + spotifyd
+contrib/launchd/install.sh --no-player  # hum daemon only
+contrib/launchd/install.sh --uninstall
+```
+
+Logs: `~/Library/Logs/hum.log`, `~/Library/Logs/spotifyd.log`.
 
 ## Linux service
 

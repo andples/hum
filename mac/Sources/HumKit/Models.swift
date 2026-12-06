@@ -1,0 +1,56 @@
+import Foundation
+
+/// One autocomplete item (`complete`).
+public struct Completion: Decodable, Equatable, Sendable {
+    public let label: String
+    public let detail: String?
+    public let kind: String
+    public let replace: String
+    public let run: Bool
+
+    public init(label: String, detail: String?, kind: String, replace: String, run: Bool) {
+        self.label = label; self.detail = detail; self.kind = kind; self.replace = replace; self.run = run
+    }
+}
+
+/// The result of `run` / `ask`.
+public struct Outcome: Decodable, Sendable {
+    public let kind: String
+    public let message: String
+}
+
+/// `status`.
+public struct PlayerState: Decodable, Equatable, Sendable {
+    public struct Device: Decodable, Equatable, Sendable {
+        public let name: String
+        public let volume: Int?
+    }
+    public struct Item: Decodable, Equatable, Sendable {
+        public let uri: String?
+        public let name: String
+        public let artists: String?
+        public let album: String?
+        public let duration_s: Int?
+    }
+    public let is_playing: Bool
+    public let progress_s: Int?
+    public let shuffle: Bool?
+    public let `repeat`: String?
+    public let device: Device?
+    public let item: Item?
+}
+
+public enum Decode {
+    /// Decodes a JSON value as returned by `HumClient.call`.
+    public static func value<T: Decodable>(_ any: Any, as: T.Type = T.self) throws -> T {
+        let data = try JSONSerialization.data(withJSONObject: any, options: [.fragmentsAllowed])
+        return try JSONDecoder().decode(T.self, from: data)
+    }
+}
+
+/// "1:23" from seconds.
+public func clock(_ seconds: Int) -> String {
+    let s = max(0, seconds)
+    return s >= 3600 ? String(format: "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60)
+                     : String(format: "%d:%02d", s / 60, s % 60)
+}
