@@ -10,6 +10,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 use crate::core::{Core, Events};
 use crate::tools;
+use crate::usage::Tally;
 
 const API_VERSION: &str = "2026-10-21";
 const MAX_STEPS: usize = 40;
@@ -106,7 +107,8 @@ pub fn request_body(model: &str, effort: &str, system: &str, messages: &[Value])
 }
 
 /// Runs the tool loop. Appends to `messages` (append-only: thinking blocks are passed back unchanged).
-pub async fn run_api(core: &Core, messages: &mut Vec<Value>, input: &str, events: Events<'_>) -> Result<String> {
+/// Each model call is logged to the usage file; `spent` gets the run's total.
+pub async fn run_api(core: &Core, messages: &mut Vec<Value>, input: &str, events: Events<'_>, spent: &mut Tally) -> Result<String> {
     let key = api_key(core).await?;
     let (model, effort) = {
         let c = core.cfg.read().await;
@@ -129,6 +131,13 @@ pub async fn run_api(core: &Core, messages: &mut Vec<Value>, input: &str, events
         let resp = req.send().await.context("calling the Anthropic API")?;
         let status = resp.status();
         let v: Value = resp.json().await.context("reading the Anthropic API response")?;
+        if v["usage"].is_object() {
+            // A refusal fallback answers with another model; price what actually ran.
+            let ran = v["model"].as_str().unwrap_or(&model);
+            let t = Tally::from_api(ran, &v["usage"]);
+            core.usage.record("api", ran, &t);
+            spent.add(&t);
+        }
         if !status.is_success() {
             let msg = v["error"]["message"].as_str().unwrap_or("unknown error");
             bail!("Anthropic API {}: {msg}", status.as_u16());
@@ -184,7 +193,7 @@ pub fn final_text(content: &Value) -> String {
 }
 
 /// `claude -p` with hum's MCP server. Single turn, no follow-up memory.
-pub async fn run_claude_cli(core: &Core, input: &str, events: Events<'_>) -> Result<String> {
+pub async fn run_claude_cli(core: &Core, input: &str, events: Events<'_>, spent: &mut Tally) -> Result<String> {
     let (claude, model) = {
         let c = core.cfg.read().await;
         (c.agent.claude_path.clone(), c.agent.model.clone())
@@ -230,6 +239,12 @@ pub async fn run_claude_cli(core: &Core, input: &str, events: Events<'_>) -> Res
                 }
             }
             Some("result") => {
+                if v["usage"].is_object() {
+                    let mut t = Tally::from_api(&model, &v["usage"]);
+                    t.cost = v["total_cost_usd"].as_f64().unwrap_or(t.cost);
+                    core.usage.record("claude-cli", &model, &t);
+                    spent.add(&t);
+                }
                 result = Some((v["result"].as_str().unwrap_or("").to_string(), v["is_error"].as_bool().unwrap_or(false)));
             }
             _ => {}

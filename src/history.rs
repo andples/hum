@@ -37,9 +37,13 @@ impl History {
     }
 
     /// Records one run. `kind` is command | agent | error; `tools` are the agent's steps.
-    pub fn add(&self, input: &str, kind: &str, message: &str, tools: Vec<String>) {
+    /// `usage` is the agent run's `{tokens, cost}`, or null.
+    pub fn add(&self, input: &str, kind: &str, message: &str, tools: Vec<String>, usage: Value) {
         let at = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-        let e = json!({"at": at, "input": input, "kind": kind, "message": message, "tools": tools});
+        let mut e = json!({"at": at, "input": input, "kind": kind, "message": message, "tools": tools});
+        if !usage.is_null() {
+            e["usage"] = usage;
+        }
         let mut g = self.entries.lock().unwrap();
         let entries = g.get_or_insert_with(|| self.load());
         entries.push(e.clone());
@@ -76,8 +80,8 @@ mod tests {
         let p = std::env::temp_dir().join(format!("hum-history-{}.jsonl", std::process::id()));
         let _ = std::fs::remove_file(&p);
         let h = History::at(p.clone());
-        h.add("next", "command", "Next", vec![]);
-        h.add("make a playlist", "agent", "Done", vec!["search".into()]);
+        h.add("next", "command", "Next", vec![], Value::Null);
+        h.add("make a playlist", "agent", "Done", vec!["search".into()], json!({"tokens": 5, "cost": 0.01}));
         let again = History::at(p.clone()).recent(10);
         std::fs::remove_file(&p).unwrap();
         assert_eq!(again.len(), 2);

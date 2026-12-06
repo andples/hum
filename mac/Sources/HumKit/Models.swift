@@ -13,10 +13,30 @@ public struct Completion: Decodable, Equatable, Sendable {
     }
 }
 
-/// The result of `run` / `ask`.
+/// Tokens and cost of one agent run.
+public struct RunUsage: Decodable, Equatable, Sendable {
+    public let tokens: Int
+    public let cost: Double
+
+    public init(tokens: Int, cost: Double) { self.tokens = tokens; self.cost = cost }
+
+    /// "8.3k · $0.02"
+    public var label: String {
+        let t = tokens >= 1_000_000 ? String(format: "%.2fM", Double(tokens) / 1e6)
+            : tokens >= 1000 ? String(format: "%.1fk", Double(tokens) / 1e3) : "\(tokens)"
+        let c = cost > 0 && cost < 0.01 ? "<$0.01" : String(format: "$%.2f", cost)
+        return "\(t) · \(c)"
+    }
+}
+
+/// The result of `run` / `ask`. `kind` is command, agent or report (a multi-line table).
 public struct Outcome: Decodable, Sendable {
+    public struct Data: Decodable, Sendable { public let usage: RunUsage? }
     public let kind: String
     public let message: String
+    public let data: Data?
+
+    public var usage: RunUsage? { data?.usage }
 }
 
 /// `status`.
@@ -59,13 +79,15 @@ public func clock(_ seconds: Int) -> String {
 public struct HistoryEntry: Decodable, Equatable, Sendable {
     public let at: Int
     public let input: String
-    /// command | agent | error
+    /// command | agent | report | error
     public let kind: String
     public let message: String
     public let tools: [String]?
+    public let usage: RunUsage?
 
-    public init(at: Int, input: String, kind: String, message: String, tools: [String]?) {
+    public init(at: Int, input: String, kind: String, message: String, tools: [String]?, usage: RunUsage? = nil) {
         self.at = at; self.input = input; self.kind = kind; self.message = message; self.tools = tools
+        self.usage = usage
     }
 }
 

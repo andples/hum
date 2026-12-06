@@ -8,8 +8,10 @@
 //! Play the album the user names, from its first track. ...
 //! ```
 //!
-//! `/play_album to pimp a butterfly shuffle` sends the body, the input list and the typed
-//! text to the agent, which maps the text onto the inputs. `(x)` is required, `[x]` optional.
+//! A skill is named after its file with `_` and `-` read as spaces: `play_album.md` is
+//! `play album`. Typing `play album to pimp a butterfly shuffle` (or `/play_album …`) sends the
+//! body, the input list and the typed text to the agent, which maps the text onto the inputs.
+//! `(x)` is required, `[x]` optional. A skill wins over a fixed command with the same first words.
 //! Files are read on every use, so edits apply without a reload.
 
 use anyhow::{Result, bail};
@@ -26,7 +28,10 @@ pub struct Param {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Skill {
+    /// Words, as typed: `play album`.
     pub name: String,
+    /// The file stem: `play_album`.
+    pub file: String,
     pub description: String,
     /// The input list as written, e.g. `(album) [repeat] [shuffle]`.
     pub args: String,
@@ -59,17 +64,42 @@ pub fn all_in(dir: &Path) -> Vec<Skill> {
     out
 }
 
-pub fn find(name: &str) -> Option<Skill> {
-    all().into_iter().find(|s| s.name.eq_ignore_ascii_case(name))
-}
-
-/// Skill names are file names: letters, digits, `_` and `-`.
+/// Skill file stems: letters, digits, spaces, `_` and `-`.
 fn valid_name(name: &str) -> bool {
-    !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    name.chars().any(|c| c.is_ascii_alphanumeric())
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ' '))
 }
 
-pub fn parse(name: &str, text: &str) -> Option<Skill> {
-    if !valid_name(name) {
+/// `play_album` → `play album`.
+pub fn words(stem: &str) -> String {
+    stem.split(['_', '-', ' ']).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ").to_ascii_lowercase()
+}
+
+/// Input folded for matching: no leading `/`, ASCII lower case, `_`/`-` as spaces. Byte offsets
+/// line up with `input.trim().trim_start_matches('/')`.
+pub fn fold(input: &str) -> String {
+    input.trim().trim_start_matches('/').to_ascii_lowercase().replace(['_', '-'], " ")
+}
+
+/// The skill the input starts with (longest name wins) and the rest of the text.
+pub fn matching(input: &str, skills: Vec<Skill>) -> Option<(Skill, &str)> {
+    let raw = input.trim().trim_start_matches('/');
+    let folded = fold(input);
+    let mut skills = skills;
+    skills.sort_by_key(|s| std::cmp::Reverse(s.name.len()));
+    skills.into_iter().find_map(|s| {
+        let n = s.name.len();
+        let hit = folded == s.name || (folded.starts_with(&s.name) && folded.as_bytes().get(n) == Some(&b' '));
+        hit.then(|| (s, raw[n..].trim()))
+    })
+}
+
+pub fn find(input: &str) -> Option<(Skill, &str)> {
+    matching(input, all())
+}
+
+pub fn parse(file: &str, text: &str) -> Option<Skill> {
+    if !valid_name(file) {
         return None;
     }
     let (mut description, mut args, mut body) = (String::new(), String::new(), text);
@@ -88,7 +118,7 @@ pub fn parse(name: &str, text: &str) -> Option<Skill> {
         }
         body = rest[end + 4..].trim_start_matches(['-']);
     }
-    Some(Skill { name: name.to_string(), description, params: params(&args), args, body: body.trim().to_string() })
+    Some(Skill { name: words(file), file: file.to_string(), description, params: params(&args), args, body: body.trim().to_string() })
 }
 
 /// `(album) [repeat] [shuffle]` → album (required), repeat, shuffle (optional).
@@ -110,24 +140,17 @@ pub fn params(args: &str) -> Vec<Param> {
     out
 }
 
-/// `/name rest` → (name, rest).
-pub fn split(input: &str) -> Option<(&str, &str)> {
-    let s = input.trim().strip_prefix('/')?;
-    let (name, rest) = s.split_once(char::is_whitespace).unwrap_or((s, ""));
-    Some((name, rest.trim()))
-}
-
 /// The agent prompt for a skill run.
 pub fn prompt(skill: &Skill, typed: &str) -> Result<String> {
     if typed.is_empty()
         && let Some(p) = skill.params.iter().find(|p| !p.optional)
     {
-        bail!("/{} needs ({})", skill.name, p.name);
+        bail!("{} needs ({})", skill.name, p.name);
     }
-    let mut s = format!("The user ran the skill /{}.\n\n{}\n", skill.name, skill.body.replace("{{input}}", typed));
+    let mut s = format!("The user ran the skill “{}”.\n\n{}\n", skill.name, skill.body.replace("{{input}}", typed));
     if !skill.params.is_empty() {
         s.push_str(&format!(
-            "\nInputs, in order ((x) required, [x] optional): {}\nWhat the user typed after /{}: \"{}\"\n\
+            "\nInputs, in order ((x) required, [x] optional): {}\nWhat the user typed after “{}”: \"{}\"\n\
              Map that text onto the inputs. An optional input that isn't mentioned is off or unset.\n",
             skill.args, skill.name, typed
         ));
@@ -163,7 +186,8 @@ mod tests {
         let s = parse("vibe", "Play something calm.").unwrap();
         assert!(s.params.is_empty());
         assert_eq!(s.body, "Play something calm.");
-        assert!(parse("bad name", "x").is_none());
+        assert!(parse("bad/name", "x").is_none());
+        assert_eq!(parse("Deep cuts", "x").unwrap().name, "deep cuts");
     }
 
     #[test]
@@ -177,10 +201,16 @@ mod tests {
     }
 
     #[test]
-    fn splits_input() {
-        assert_eq!(split("/play_album  to pimp a butterfly "), Some(("play_album", "to pimp a butterfly")));
-        assert_eq!(split("/vibe"), Some(("vibe", "")));
-        assert_eq!(split("play"), None);
+    fn matches_plain_words() {
+        let all = || vec![parse("play_album", ALBUM).unwrap(), parse("play", "x").unwrap(), parse("whats-this", "x").unwrap()];
+        let m = |i: &str| matching(i, all()).map(|(s, rest)| (s.file, rest.to_string()));
+        assert_eq!(m("play album  to pimp a butterfly "), Some(("play_album".into(), "to pimp a butterfly".into())));
+        assert_eq!(m("Play Album DAMN."), Some(("play_album".into(), "DAMN.".into())));
+        assert_eq!(m("/play_album jay-z"), Some(("play_album".into(), "jay-z".into())));
+        assert_eq!(m("play albums"), Some(("play".into(), "albums".into())));
+        assert_eq!(m("whats this"), Some(("whats-this".into(), "".into())));
+        assert_eq!(m("next"), None);
+        assert_eq!(m("playlist gym"), None);
     }
 
     #[test]
@@ -192,6 +222,6 @@ mod tests {
         let all = all_in(&d);
         std::fs::remove_dir_all(&d).unwrap();
         assert_eq!(all.len(), 1);
-        assert_eq!(all[0].name, "play_album");
+        assert_eq!(all[0].name, "play album");
     }
 }

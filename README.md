@@ -51,7 +51,8 @@ Free text that isn't a command goes to the agent automatically.
 
 ## Skills
 
-Prompts with named inputs, in `~/.config/hum/skills/<name>.md`:
+Prompts with named inputs, in `~/.config/hum/skills/`. The file name is the skill's name,
+with `_` read as a space (`play_album.md` is `play album`):
 
 ```markdown
 ---
@@ -62,9 +63,15 @@ Find the album the user names and play it from the first track. If they asked fo
 repeat the album; if they asked for shuffle, shuffle it.
 ```
 
-`hum /play_album damn shuffle`, or the same in the command bar. `(x)` is required, `[x]`
-optional; the agent maps what you type onto them. Examples are in `contrib/skills/`.
-`hum skills` lists them, `hum history` shows recent runs.
+Type `play album damn shuffle` in the command bar, or `hum play album damn shuffle`. `(x)`
+is required, `[x]` optional; the agent maps what you type onto them. A skill wins over a fixed
+command with the same first words. `contrib/skills/` has 17 to copy, from `about this` to
+`dj set` and `clean up`. `hum skills` lists them, `hum history` shows recent runs.
+
+## Usage
+
+`usage` (in the bar, or `hum usage`) shows the agent's cost and tokens for the last day, week,
+month and all time. Every agent reply in the bar also shows its own tokens and cost.
 
 ## Agent
 

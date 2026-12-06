@@ -58,7 +58,10 @@ an error.
 This is the main entry point for hotkeys, the command bar and voice transcripts. Routing:
 
 1. A leading alias word is expanded from `[aliases]`.
-2. `/name text` runs a skill (below). An unknown name is an error.
+2. Input that starts with a skill's name runs that skill (below): `play album damn shuffle`.
+   The longest matching name wins, and a skill wins over a fixed command with the same first
+   words. A leading `/` is allowed (`/play_album …`, `/usage`); `/` followed by something that
+   is neither a skill nor a fixed command is an error.
 3. `?text` or `ask text` goes to the agent.
 4. A fixed command is executed directly, with no LLM. See the grammar below.
 5. Anything else goes to the agent when `agent.fallback = true` (the default).
@@ -66,11 +69,13 @@ This is the main entry point for hotkeys, the command bar and voice transcripts.
 `Outcome`:
 
 ```json
-{"kind": "command" | "agent", "message": "Volume 45", "data": <optional>}
+{"kind": "command" | "agent" | "report", "message": "Volume 45", "data": <optional>}
 ```
 
-`message` is one short line, meant to be shown briefly, e.g. as a HUD or toast. `data` is
-present for `status` (a `State`) and `devices`.
+For `command`, `message` is one short line, meant to be shown briefly, e.g. as a HUD or toast.
+`report` (from `usage`) is a multi-line table meant for a monospaced font. `data` is present
+for `status` (a `State`), `devices`, `usage` (the totals, see Usage) and agent runs
+(`{"usage": {"tokens": 8285, "cost": 0.022}}`, cost in USD).
 
 Agent runs can take seconds. While they run, the daemon sends progress events:
 
@@ -106,8 +111,11 @@ Spotify search.
 - If nothing matches a non-empty input, there's a single `kind: "agent"` item whose
   `replace` is `? <input>`.
 - An input starting with `?` gets no completions.
-- `/na` lists matching skills (`detail` is the input list). Once there's a space, the one
-  matching skill comes back as a hint with `replace` equal to the input and `run: true`.
+- Skills whose name starts with the input come first (`kind: "skill"`, `detail` is the input
+  list), except when the input is exactly a verb (`play`), which stays first so Return still
+  runs it. `/` lists every skill, then the verbs.
+- Once a skill's whole name is typed, that skill alone comes back as a hint: `replace` is the
+  input and `run` is true (false while a required input is still missing).
 
 `replace` contains URIs, which aren't pretty. Show `label` / `detail` in the UI. Submitting
 the raw typed text works too, and the agent handles it.
@@ -133,8 +141,9 @@ There is no push channel yet. Poll `status` while the UI is visible, roughly eve
 
 ## Skills
 
-Markdown files in `~/.config/hum/skills/` (`$HUM_CONFIG_DIR/skills`); the file name is the
-skill name. They're read on every use, so no reload is needed.
+Markdown files in `~/.config/hum/skills/` (`$HUM_CONFIG_DIR/skills`). The file name is the
+skill's name with `_` and `-` read as spaces: `play_album.md` is `play album`. They're read on
+every use, so no reload is needed. Examples are in `contrib/skills/`.
 
 ```markdown
 ---
@@ -144,14 +153,14 @@ args: (album) [repeat] [shuffle]
 Find the album the user names and play it from the first track. ...
 ```
 
-`/play_album damn shuffle` sends the body, the input list and the typed text to the agent,
+`play album damn shuffle` sends the body, the input list and the typed text to the agent,
 which maps the text onto the inputs. `(x)` is required, `[x]` optional. `{{input}}` in the
 body is replaced with the typed text. A skill with a required input fails without text.
 
 `Skill`:
 
 ```json
-{"name": "play_album", "description": "Play an album", "args": "(album) [repeat] [shuffle]",
+{"name": "play album", "file": "play_album", "description": "Play an album", "args": "(album) [repeat] [shuffle]",
  "params": [{"name": "album", "optional": false}, {"name": "repeat", "optional": true}]}
 ```
 
@@ -162,11 +171,29 @@ Every `run` and `ask` is recorded in `~/.local/state/hum/history.jsonl` (the las
 `HistoryEntry`:
 
 ```json
-{"at": 1765000000, "input": "/play_album damn shuffle", "kind": "command|agent|error",
- "message": "Playing DAMN. …", "tools": ["search “DAMN.”", "play"]}
+{"at": 1765000000, "input": "play album damn shuffle", "kind": "command|agent|report|error",
+ "message": "Playing DAMN. …", "tools": ["search “DAMN.”", "play"],
+ "usage": {"tokens": 14210, "cost": 0.031}}
 ```
 
-`tools` are the `detail`s of the agent's progress events.
+`tools` are the `detail`s of the agent's progress events. `usage` is there for agent runs.
+
+## Usage
+
+Each agent model call is appended to `~/.local/state/hum/usage.jsonl` with its model, token
+counts (`input`, `output`, `cache_write`, `cache_read`) and cost. The `api` backend prices
+calls from a built-in table of list prices (cache writes at 1.25× input); unknown models
+count tokens at no cost. `claude-cli` calls use the CLI's `total_cost_usd`.
+
+The `usage` command returns `kind: "report"`, a table as `message`, and as `data`:
+
+```json
+{"totals": [{"window": "24h", "cost": 0.02, "input": 8243, "output": 48, "tokens": 8291, "calls": 2}, …],
+ "models": [{"model": "claude-opus-5-5", …}]}
+```
+
+Windows are `24h`, `7d`, `30d` and `all`; `models` covers the last 30 days. `input` counts
+cached tokens too.
 
 ## Fixed-command grammar
 
@@ -188,6 +215,7 @@ Every `run` and `ask` is recorded in `~/.local/state/hum/history.jsonl` (the las
 | `add to <playlist>` / `remove from <playlist>` | current track into or out of your playlist |
 | `device <name>` | move playback |
 | `devices`, `status` / `now` | info |
+| `usage` / `cost` / `tokens` | agent token use and cost (a `report`) |
 
 `play <free text>` is not a fixed command, so it goes to the agent. A playlist or device
 name that matches nothing also goes to the agent. One that matches several fails with

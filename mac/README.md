@@ -21,13 +21,14 @@ HUM_TEST_SOCKET=~/.local/state/hum/hum.sock swift test   # plus a test against t
   `config.toml` changes (it polls the file, through the dotfiles symlink) or from Reload Config.
 - **Command bar:** typing sends `complete` (120 ms debounce). The first completion is selected
   unless it's the agent suggestion. ↑↓ move, Tab takes the selected text, Return runs the
-  selection when it's complete or the typed text otherwise, Esc closes. `/` lists skills and
-  shows their inputs. The footer shows now playing (polls `status` every 2 s while open).
+  selection when it's complete or the typed text otherwise, Esc closes. Skills appear by name as you
+  type (`play al…` → `play album`) with their inputs; `/` lists them all. The footer shows now playing (polls `status` every 2 s while open).
 - **History:** with nothing typed, the bar lists recent runs (`history`). ↑↓ select one and show
   its full reply and steps; Return runs it again; Tab puts it in the input.
 - **Results:** a fixed command closes the bar and shows a toast near the bottom of the screen.
-  An agent run (or skill) keeps the bar open with its steps and the full reply, scrolling when
-  long. Hotkey results always use the toast.
+  An agent run (or skill) keeps the bar open with its steps, the full reply (scrolling when
+  long) and its tokens and cost. `usage` shows its table in the bar. Hotkey results always use
+  the toast.
 - **Voice:** Speech framework, on device when supported. The live transcript fills the bar and is
   sent to `run` unchanged on release; the result shows in the bar.
 - **Menu bar:** an icon that changes with playback (polls every 10 s). Click opens the bar;

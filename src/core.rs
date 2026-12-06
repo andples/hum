@@ -1,7 +1,7 @@
 //! Shared state and request routing, used by the daemon and by the CLI when no daemon runs.
 
 use anyhow::{Result, bail};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 use tokio::sync::{Mutex, OnceCell, RwLock};
 
@@ -13,6 +13,7 @@ use crate::history::History;
 use crate::skills;
 use crate::paths;
 use crate::spotify::{self, Spotify};
+use crate::usage::{self, Tally};
 
 /// Progress callback for long requests (agent tool calls).
 pub type Events<'a> = &'a (dyn Fn(Value) + Send + Sync);
@@ -27,6 +28,7 @@ pub struct Core {
     /// quick `vol +` presses step from this instead; the lock also runs them one at a time.
     pub volume: Mutex<Option<(Instant, i64)>>,
     pub history: History,
+    pub usage: usage::Log,
 }
 
 #[derive(Default)]
@@ -55,6 +57,7 @@ impl Core {
             convo: Mutex::new(Convo::default()),
             volume: Mutex::new(None),
             history: History::default(),
+            usage: usage::Log::default(),
         })
     }
 
@@ -91,7 +94,7 @@ impl Core {
         *self.playlists.lock().await = None;
     }
 
-    /// Routes input: alias → fixed command → agent.
+    /// Routes input: alias → skill → fixed command → agent.
     pub async fn run(&self, input: &str, events: Events<'_>) -> Result<Outcome> {
         let (input, fallback, backend) = {
             let cfg = self.cfg.read().await;
@@ -106,11 +109,17 @@ impl Core {
             }
             self.ask(&q, events).await
         };
-        if let Some((name, typed)) = skills::split(&input) {
-            let Some(skill) = skills::find(name) else { bail!("no skill /{name}") };
+        if let Some((skill, typed)) = skills::find(&input) {
             return to_agent(skills::prompt(&skill, typed)?).await;
         }
-        match commands::parse(&input) {
+        // `/usage`, `/next`: a leading slash is allowed on fixed commands too.
+        let slashed = input.starts_with('/');
+        let input = input.trim_start_matches('/').trim().to_string();
+        let parsed = commands::parse(&input);
+        if slashed && parsed.is_none() {
+            bail!("no skill or command /{input}");
+        }
+        match parsed {
             Some(Cmd::Ask(q)) if q.is_empty() => bail!("ask what?"),
             Some(Cmd::Ask(q)) => to_agent(q).await,
             Some(cmd) => {
@@ -151,19 +160,21 @@ impl Core {
             let cfg = self.cfg.read().await;
             (Duration::from_secs(cfg.agent.memory_minutes * 60), cfg.agent.backend)
         };
+        let mut spent = Tally::default();
+        let done = |reply: String, spent: &Tally| Outcome { kind: "agent", message: reply, data: json!({"usage": spent.json()}) };
         if backend == Backend::ClaudeCli {
-            let reply = agent::run_claude_cli(self, input, events).await?;
-            return Ok(Outcome { kind: "agent", message: reply, data: Value::Null });
+            let reply = agent::run_claude_cli(self, input, events, &mut spent).await?;
+            return Ok(done(reply, &spent));
         }
         let mut convo = self.convo.lock().await;
         if convo.last.is_none_or(|t| t.elapsed() > memory) {
             convo.messages.clear();
         }
         let before = convo.messages.len();
-        match agent::run_api(self, &mut convo.messages, input, events).await {
+        match agent::run_api(self, &mut convo.messages, input, events, &mut spent).await {
             Ok(reply) => {
                 convo.last = Some(Instant::now());
-                Ok(Outcome { kind: "agent", message: reply, data: Value::Null })
+                Ok(done(reply, &spent))
             }
             Err(e) => {
                 // Drop the half-finished turn so the next request starts from a valid history.

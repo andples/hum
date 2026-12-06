@@ -38,6 +38,7 @@ pub enum Cmd {
     Device(String),
     Devices,
     Status,
+    Usage,
     Ask(String),
 }
 
@@ -61,6 +62,7 @@ pub const VERBS: &[(&str, bool, &str)] = &[
     ("device", true, "move playback"),
     ("devices", false, ""),
     ("status", false, ""),
+    ("usage", false, "agent tokens and cost"),
 ];
 
 fn parse_adj(s: &str, allow_time: bool) -> Option<Adj> {
@@ -131,6 +133,7 @@ pub fn parse(input: &str) -> Option<Cmd> {
         ("device", a) if !a.is_empty() => Cmd::Device(arg.to_string()),
         ("devices", "") => Cmd::Devices,
         ("status" | "now" | "np", "") => Cmd::Status,
+        ("usage" | "cost" | "tokens", "") => Cmd::Usage,
         _ => return None,
     })
 }
@@ -142,7 +145,7 @@ fn strip_word<'a>(s: &'a str, word: &str) -> Option<&'a str> {
 
 #[derive(Debug, Serialize)]
 pub struct Outcome {
-    /// "command" or "agent".
+    /// "command", "agent", or "report" (a fixed command whose message is a multi-line table).
     pub kind: &'static str,
     pub message: String,
     #[serde(skip_serializing_if = "Value::is_null")]
@@ -301,6 +304,10 @@ pub async fn execute(core: &Core, cmd: Cmd) -> Result<Outcome> {
             }
             _ => Outcome::cmd("Nothing playing"),
         },
+        Cmd::Usage => {
+            let s = core.usage.summary();
+            Outcome { kind: "report", message: crate::usage::report(&s), data: s }
+        }
         Cmd::Ask(_) => bail!("agent command reached fixed executor (internal)"),
     })
 }
@@ -447,9 +454,51 @@ pub async fn complete(core: &Core, input: &str) -> Result<Vec<Completion>> {
     if raw.starts_with('?') {
         return Ok(vec![]);
     }
-    if raw.starts_with('/') {
-        return Ok(complete_skill(raw));
+    let skills = crate::skills::all();
+    // A skill's name is typed in full: its inputs, as a hint.
+    if let Some((s, typed)) = crate::skills::matching(raw, skills.clone()) {
+        let bare = typed.is_empty() && raw.trim_end() == raw && !s.params.is_empty();
+        return Ok(vec![Completion {
+            label: s.name.clone(),
+            detail: if s.args.is_empty() { s.description.clone() } else { s.args.clone() },
+            kind: "skill",
+            replace: if bare { format!("{} ", raw.trim()) } else { raw.trim().to_string() },
+            run: !bare,
+        }]);
     }
+    // Skills whose name starts with what's typed come first; `/` lists them all.
+    let folded = crate::skills::fold(raw);
+    let mut lead: Vec<Completion> = if raw.starts_with('/') || !folded.trim().is_empty() {
+        skills.into_iter().filter(|s| s.name.starts_with(folded.as_str())).map(skill_row).collect()
+    } else {
+        vec![]
+    };
+    let mut rest = complete_fixed(core, raw.trim_start_matches('/')).await?;
+    if !lead.is_empty() {
+        rest.retain(|c| c.kind != "agent");
+    }
+    // `play` typed in full stays first, so Return still runs it.
+    let typed = folded.trim();
+    if rest.first().is_some_and(|c| c.label == typed) {
+        rest.append(&mut lead);
+        return Ok(rest);
+    }
+    lead.append(&mut rest);
+    Ok(lead)
+}
+
+fn skill_row(s: crate::skills::Skill) -> Completion {
+    let takes = !s.params.is_empty();
+    Completion {
+        label: s.name.clone(),
+        detail: if takes { s.args.clone() } else { s.description.clone() },
+        kind: "skill",
+        replace: if takes { format!("{} ", s.name) } else { s.name.clone() },
+        run: !takes,
+    }
+}
+
+async fn complete_fixed(core: &Core, raw: &str) -> Result<Vec<Completion>> {
     let lower = raw.to_lowercase();
     let mut out = Vec::new();
 
@@ -594,40 +643,6 @@ pub fn needs_resolution(cmd: &Cmd) -> Option<&str> {
 
 pub fn is_uri_arg(a: &str) -> bool {
     is_uri(a) || to_uri(a).is_some()
-}
-
-/// `/na` → matching skills; `/name typed…` → that skill's inputs, as a hint.
-fn complete_skill(raw: &str) -> Vec<Completion> {
-    let Some((name, typed)) = crate::skills::split(raw) else { return vec![] };
-    let all = crate::skills::all();
-    let has_space = raw.trim_end() != raw || !typed.is_empty();
-    if has_space {
-        return all
-            .into_iter()
-            .filter(|s| s.name.eq_ignore_ascii_case(name))
-            .map(|s| Completion {
-                label: format!("/{}", s.name),
-                detail: if s.args.is_empty() { s.description.clone() } else { s.args.clone() },
-                kind: "skill",
-                replace: raw.trim_end().to_string(),
-                run: true,
-            })
-            .collect();
-    }
-    let q = name.to_lowercase();
-    all.into_iter()
-        .filter(|s| s.name.to_lowercase().starts_with(&q))
-        .map(|s| {
-            let takes = !s.params.is_empty();
-            Completion {
-                label: format!("/{}", s.name),
-                detail: if takes { s.args.clone() } else { s.description.clone() },
-                kind: "skill",
-                replace: if takes { format!("/{} ", s.name) } else { format!("/{}", s.name) },
-                run: !takes,
-            }
-        })
-        .collect()
 }
 
 #[cfg(test)]

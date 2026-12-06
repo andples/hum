@@ -15,6 +15,9 @@ final class BarModel: ObservableObject {
         var message = ""
         var failed = false
         var working = true
+        var usage: RunUsage?
+        /// A table (`usage`): monospaced.
+        var mono = false
     }
 
     @Published var text = "" { didSet { if text != oldValue { textChanged() } } }
@@ -174,11 +177,13 @@ final class BarModel: ObservableObject {
                 case .success(let any):
                     let outcome = try? Decode.value(any, as: Outcome.self)
                     let message = outcome?.message ?? ""
-                    if outcome?.kind != "agent", self.run?.steps.isEmpty ?? true {
+                    if outcome?.kind == "command", self.run?.steps.isEmpty ?? true {
                         if current { self.run = nil }
                         self.commandDone?(message, false)
                     } else if current {
                         self.run?.message = message
+                        self.run?.usage = outcome?.usage
+                        self.run?.mono = outcome?.kind == "report"
                         self.run?.working = false
                     }
                 case .failure(let error):
@@ -324,20 +329,21 @@ struct BarView: View {
                         let e = model.shownHistory[i]
                         rule(c)
                         Output(steps: e.tools ?? [], message: e.message, failed: e.kind == "error",
-                               working: false, colors: c)
+                               working: false, usage: e.usage, mono: e.kind == "report", colors: c)
                     }
                 }
             case .result:
                 if let r = model.run {
                     rule(c)
                     HStack(spacing: 8) {
-                        Image(systemName: "sparkles").font(.system(size: 11)).foregroundStyle(Color(c.accent))
+                        Image(systemName: r.mono ? "chart.bar" : "sparkles").font(.system(size: 11)).foregroundStyle(Color(c.accent))
                         Text(r.input).font(.system(size: 12)).foregroundStyle(Color(c.muted)).lineLimit(1)
                         Spacer()
                     }
                     .padding(.horizontal, 18)
                     .padding(.top, 10)
-                    Output(steps: r.steps, message: r.message, failed: r.failed, working: r.working, colors: c)
+                    Output(steps: r.steps, message: r.message, failed: r.failed, working: r.working,
+                           usage: r.usage, mono: r.mono, colors: c)
                 }
             }
 
@@ -396,6 +402,7 @@ private struct Row: View {
         case "option": "slider.horizontal.3"
         case "alias": "arrow.turn.down.right"
         case "agent": "sparkles"
+        case "skill": "wand.and.stars"
         default: "command"
         }
     }
@@ -440,6 +447,8 @@ private struct Output: View {
     let message: String
     let failed: Bool
     let working: Bool
+    var usage: RunUsage? = nil
+    var mono = false
     let colors: Colors
     static let maxHeight: CGFloat = 380
     static let textWidth: CGFloat = CommandBar.width - 36
@@ -464,10 +473,10 @@ private struct Output: View {
                 .foregroundStyle(Color(colors.muted))
             }
             if !message.isEmpty {
-                let h = Self.height(message)
+                let h = Self.height(message, mono: mono)
                 ScrollView {
                     Text(message)
-                        .font(.system(size: 14))
+                        .font(mono ? .system(size: 12.5, design: .monospaced) : .system(size: 14))
                         .foregroundStyle(Color(failed ? colors.error : colors.foreground))
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -476,16 +485,22 @@ private struct Output: View {
                 .scrollIndicators(h > Self.maxHeight ? .automatic : .never)
                 .frame(height: min(h, Self.maxHeight))
             }
+            if let usage {
+                Text(usage.label)
+                    .font(.system(size: 11).monospacedDigit())
+                    .foregroundStyle(Color(colors.muted))
+            }
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 12)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    static func height(_ s: String) -> CGFloat {
+    static func height(_ s: String, mono: Bool = false) -> CGFloat {
+        let font = mono ? NSFont.monospacedSystemFont(ofSize: 12.5, weight: .regular) : NSFont.systemFont(ofSize: 14)
         let r = (s as NSString).boundingRect(with: NSSize(width: textWidth, height: .greatestFiniteMagnitude),
                                              options: [.usesLineFragmentOrigin, .usesFontLeading],
-                                             attributes: [.font: NSFont.systemFont(ofSize: 14)])
+                                             attributes: [.font: font])
         return ceil(r.height) + 6
     }
 }

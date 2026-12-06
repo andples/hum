@@ -12,6 +12,7 @@ mod paths;
 mod skills;
 mod spotify;
 mod tools;
+mod usage;
 
 use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};

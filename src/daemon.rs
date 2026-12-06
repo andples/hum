@@ -124,11 +124,11 @@ pub async fn dispatch(core: &Core, method: &str, params: &Value, events: &(dyn F
             let tools = tools.into_inner().unwrap();
             match result {
                 Ok(o) => {
-                    core.history.add(&text, o.kind, &o.message, tools);
+                    core.history.add(&text, o.kind, &o.message, tools, o.data["usage"].clone());
                     serde_json::to_value(o)?
                 }
                 Err(e) => {
-                    core.history.add(&text, "error", &format!("{e:#}"), tools);
+                    core.history.add(&text, "error", &format!("{e:#}"), tools, Value::Null);
                     return Err(e);
                 }
             }
