@@ -79,8 +79,10 @@ month and all time. Every agent reply in the bar also shows its own tokens and c
   your dotfiles.
 - `backend = "claude-cli"`: uses your logged-in `claude` CLI (Max plan). It takes a few
   extra seconds per request and has no follow-up memory.
-- The default model is `claude-opus-5-5` at effort `low`. Use `claude-haiku-5-5` for
-  cheaper, faster replies.
+- The default model is `claude-haiku-5-5` at effort `low`, with `advisor =
+  "claude-opus-5-5"`: on harder requests (building playlists, picks by taste) Haiku consults
+  Opus once before starting. A simple request costs about a tenth of a cent; one with advice
+  a few cents. `advisor = ""` turns it off; `claude-sonnet-5-5` is a cheaper advisor.
 
 `hum mcp` also exposes the same tools to Claude Code:
 

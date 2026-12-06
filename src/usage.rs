@@ -49,6 +49,22 @@ impl Tally {
         t
     }
 
+    /// Every model a response billed: with `usage.iterations` (the advisor, a refusal
+    /// fallback), one tally per iteration, priced by the iteration's model; else the top level.
+    pub fn from_response(model: &str, u: &Value) -> Vec<(String, Tally)> {
+        match u["iterations"].as_array().filter(|a| !a.is_empty()) {
+            Some(its) => its
+                .iter()
+                .map(|it| {
+                    let m = it["model"].as_str().unwrap_or(model).to_string();
+                    let t = Tally::from_api(&m, it);
+                    (m, t)
+                })
+                .collect(),
+            None => vec![(model.to_string(), Tally::from_api(model, u))],
+        }
+    }
+
     pub fn json(&self) -> Value {
         json!({"tokens": self.tokens(), "cost": (self.cost * 1e6).round() / 1e6})
     }
@@ -223,6 +239,18 @@ mod tests {
         assert!((t.cost - 0.026).abs() < 1e-9);
         assert_eq!(t.tokens(), 13_500);
         assert_eq!(Tally::from_api("some-new-model", &u).cost, 0.0);
+    }
+
+    #[test]
+    fn iterations_are_priced_by_model() {
+        let u = json!({"input_tokens": 1, "output_tokens": 1, "iterations": [
+            {"type": "message", "input_tokens": 1000, "output_tokens": 100},
+            {"type": "advisor_message", "model": "claude-opus-5-5", "input_tokens": 1000, "output_tokens": 100}
+        ]});
+        let r = Tally::from_response("claude-haiku-5-5", &u);
+        assert_eq!(r.len(), 2);
+        assert!((r[0].1.cost - 0.00015).abs() < 1e-12);
+        assert!((r[1].1.cost - 0.006).abs() < 1e-12);
     }
 
     #[test]

@@ -54,9 +54,15 @@ fn today() -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
-async fn system_prompt(core: &Core) -> String {
+const ADVISOR_NOTE: &str = "\n\nYou have an advisor tool backed by a stronger model. Call it once, \
+before your first other tool call, when the request needs judgment or many steps: building or \
+editing a playlist, choosing music by taste or mood, sequencing, cleaning up. Don't call it for \
+simple requests like playing, queueing or controlling one named thing.";
+
+async fn system_prompt(core: &Core, advisor: bool) -> String {
     let extra = core.cfg.read().await.agent.instructions.clone();
-    if extra.trim().is_empty() { SYSTEM.to_string() } else { format!("{SYSTEM}\n\nUser preferences:\n{extra}") }
+    let base = if advisor { format!("{SYSTEM}{ADVISOR_NOTE}") } else { SYSTEM.to_string() };
+    if extra.trim().is_empty() { base } else { format!("{base}\n\nUser preferences:\n{extra}") }
 }
 
 fn user_text(input: &str) -> String {
@@ -88,12 +94,21 @@ fn supports_fallbacks(model: &str) -> bool {
 }
 
 /// Request body for one step. Pure, so it's testable.
-pub fn request_body(model: &str, effort: &str, system: &str, messages: &[Value]) -> Value {
+pub fn request_body(model: &str, effort: &str, advisor: &str, system: &str, messages: &[Value]) -> Value {
+    let mut tools = tools::definitions();
+    if !advisor.is_empty() {
+        tools.push(json!({
+            "type": "advisor_20260301", "name": "advisor", "model": advisor,
+            // Usually consulted once per request, so caching its prompt would only add the
+            // write premium. Its reply is a plan, not prose: cap it.
+            "max_uses": 2, "max_tokens": 1000
+        }));
+    }
     let mut body = json!({
         "model": model,
         "max_tokens": 16000,
         "system": [{"type": "text", "text": system}],
-        "tools": tools::definitions(),
+        "tools": tools,
         "messages": messages,
         "cache_control": {"type": "ephemeral"},
     });
@@ -110,11 +125,18 @@ pub fn request_body(model: &str, effort: &str, system: &str, messages: &[Value])
 /// Each model call is logged to the usage file; `spent` gets the run's total.
 pub async fn run_api(core: &Core, messages: &mut Vec<Value>, input: &str, events: Events<'_>, spent: &mut Tally) -> Result<String> {
     let key = api_key(core).await?;
-    let (model, effort) = {
+    let (model, effort, advisor) = {
         let c = core.cfg.read().await;
-        (c.agent.model.clone(), c.agent.effort.clone())
+        (c.agent.model.clone(), c.agent.effort.clone(), c.agent.advisor.clone())
     };
-    let system = system_prompt(core).await;
+    let system = system_prompt(core, !advisor.is_empty()).await;
+    let mut betas = Vec::new();
+    if supports_fallbacks(&model) {
+        betas.push("server-side-fallback-2026-07-01");
+    }
+    if !advisor.is_empty() {
+        betas.push("advisor-tool-2026-03-01");
+    }
     let base = std::env::var("HUM_ANTHROPIC_BASE").unwrap_or_else(|_| "https://api.anthropic.com".into());
     let http = reqwest::Client::builder().timeout(Duration::from_secs(300)).build()?;
 
@@ -124,9 +146,9 @@ pub async fn run_api(core: &Core, messages: &mut Vec<Value>, input: &str, events
             .post(format!("{base}/v1/messages"))
             .header("x-api-key", &key)
             .header("anthropic-version", API_VERSION)
-            .json(&request_body(&model, &effort, &system, messages));
-        if supports_fallbacks(&model) {
-            req = req.header("anthropic-beta", "server-side-fallback-2026-07-01");
+            .json(&request_body(&model, &effort, &advisor, &system, messages));
+        if !betas.is_empty() {
+            req = req.header("anthropic-beta", betas.join(","));
         }
         let resp = req.send().await.context("calling the Anthropic API")?;
         let status = resp.status();
@@ -134,9 +156,13 @@ pub async fn run_api(core: &Core, messages: &mut Vec<Value>, input: &str, events
         if v["usage"].is_object() {
             // A refusal fallback answers with another model; price what actually ran.
             let ran = v["model"].as_str().unwrap_or(&model);
-            let t = Tally::from_api(ran, &v["usage"]);
-            core.usage.record("api", ran, &t);
-            spent.add(&t);
+            if std::env::var_os("HUM_DEBUG_USAGE").is_some() {
+                eprintln!("usage {}", v["usage"]);
+            }
+            for (m, t) in Tally::from_response(ran, &v["usage"]) {
+                core.usage.record("api", &m, &t);
+                spent.add(&t);
+            }
         }
         if !status.is_success() {
             let msg = v["error"]["message"].as_str().unwrap_or("unknown error");
@@ -208,7 +234,7 @@ pub async fn run_claude_cli(core: &Core, input: &str, events: Events<'_>, spent:
         .args(["--permission-mode", "dontAsk"])
         .arg("--no-session-persistence")
         .args(["--model", &model])
-        .args(["--system-prompt", &system_prompt(core).await])
+        .args(["--system-prompt", &system_prompt(core, false).await])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -275,13 +301,15 @@ mod tests {
     #[test]
     fn body_shape() {
         let msgs = vec![json!({"role": "user", "content": "hi"})];
-        let b = request_body("claude-opus-5-5", "low", "sys", &msgs);
+        let b = request_body("claude-opus-5-5", "low", "", "sys", &msgs);
         assert_eq!(b["output_config"]["effort"], "low");
         assert_eq!(b["fallbacks"], "default");
         assert!(b.get("thinking").is_none());
         assert!(b["tools"].as_array().unwrap().len() > 10);
-        let h = request_body("claude-haiku-5-5", "", "sys", &msgs);
+        let h = request_body("claude-haiku-5-5", "", "claude-opus-5-5", "sys", &msgs);
         assert!(h.get("fallbacks").is_none());
+        let last = h["tools"].as_array().unwrap().last().unwrap().clone();
+        assert_eq!((last["name"].as_str(), last["model"].as_str()), (Some("advisor"), Some("claude-opus-5-5")));
         assert!(h.get("output_config").is_none());
     }
 

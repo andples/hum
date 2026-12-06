@@ -50,8 +50,11 @@ Free text such as `play my top song of last year` is not a fixed command, becaus
 Both use the same tool set. `api` runs the loop in-process. `claude-cli` runs
 `claude -p` with `hum mcp` attached as its only tool source.
 
-The default model is `claude-opus-5-5` at effort `low`. `claude-haiku-5-5` is cheaper
-and faster, and is a one-line config change.
+The default model is `claude-haiku-5-5` at effort `low`, with Anthropic's advisor tool
+backed by `claude-opus-5-5` (`agent.advisor`, `api` backend only). Most requests are a search
+and a play, which Haiku handles for about a tenth of a cent; the system prompt tells it to
+consult the advisor once on requests that need judgment. Opus as the main model cost about
+2–3¢ per request, mostly from writing the ~4k-token tool prompt to the cache.
 
 ## Spotify constraints (Development Mode, Feb 2026 rules)
 

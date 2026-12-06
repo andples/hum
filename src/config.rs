@@ -56,6 +56,9 @@ pub struct AgentConfig {
     pub backend: Backend,
     pub model: String,
     pub effort: String,
+    /// A stronger model the agent can consult on harder requests (Anthropic's advisor tool,
+    /// `api` backend only). Empty turns it off.
+    pub advisor: String,
     /// Shell command that prints the Anthropic API key (preferred: keeps secrets out of dotfiles).
     pub api_key_cmd: String,
     /// Env var holding the key, used when `api_key_cmd` is empty.
@@ -74,8 +77,9 @@ impl Default for AgentConfig {
     fn default() -> Self {
         Self {
             backend: Backend::Api,
-            model: "claude-opus-5-5".into(),
+            model: "claude-haiku-5-5".into(),
             effort: "low".into(),
+            advisor: "claude-opus-5-5".into(),
             api_key_cmd: String::new(),
             api_key_env: "ANTHROPIC_API_KEY".into(),
             memory_minutes: 10,
@@ -151,8 +155,11 @@ volume_step = 5
 [agent]
 # "api" (Anthropic API key), "claude-cli" (your logged-in `claude`), or "off"
 backend = "api"
-model = "claude-opus-5-5"
+model = "claude-haiku-5-5"
 effort = "low"
+# Consulted by the agent on harder requests (playlists, picks by taste). "" = off.
+# For claude-haiku-5-5: claude-sonnet-5-5 or claude-opus-5-5.
+advisor = "claude-opus-5-5"
 # Command that prints the key. Keeps the secret out of this file.
 # macOS:  security find-generic-password -s anthropic-api-key -w
 # Linux:  pass show anthropic
@@ -200,7 +207,7 @@ mod tests {
     #[test]
     fn empty_is_default() {
         let c = Config::parse("").unwrap();
-        assert_eq!(c.agent.model, "claude-opus-5-5");
+        assert_eq!(c.agent.model, "claude-haiku-5-5");
     }
 
     #[test]
