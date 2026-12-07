@@ -32,6 +32,38 @@ pub fn state_dir() -> PathBuf {
     }
 }
 
+/// Appends one line in a single write (no torn lines when two processes append), creating
+/// the file private (0600) and its folder private (0700).
+pub fn append_line(path: &std::path::Path, line: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    if let Some(dir) = path.parent() {
+        create_private_dir(dir)?;
+    }
+    let mut opts = std::fs::OpenOptions::new();
+    opts.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    opts.open(path)?.write_all(format!("{line}\n").as_bytes())
+}
+
+/// Creates a folder (and parents) readable only by the user, when it doesn't exist yet.
+pub fn create_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
+    if dir.is_dir() {
+        return Ok(());
+    }
+    let mut b = std::fs::DirBuilder::new();
+    b.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        b.mode(0o700);
+    }
+    b.create(dir)
+}
+
 pub fn token_file() -> PathBuf {
     state_dir().join("spotify-token.json")
 }

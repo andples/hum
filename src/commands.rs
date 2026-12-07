@@ -74,11 +74,14 @@ pub const VERBS: &[(&str, bool, &str)] = &[
 
 fn parse_adj(s: &str, allow_time: bool) -> Option<Adj> {
     let s = s.trim();
+    // Bounded here, so the volume and seek arithmetic later can't overflow.
     let num = |t: &str| -> Option<i64> {
-        if allow_time && let Some((m, sec)) = t.split_once(':') {
-            return Some(m.parse::<i64>().ok()? * 60 + sec.parse::<i64>().ok()?);
-        }
-        t.parse().ok()
+        let n = if allow_time && let Some((m, sec)) = t.split_once(':') {
+            m.parse::<i64>().ok()?.checked_mul(60)?.checked_add(sec.parse::<i64>().ok()?)?
+        } else {
+            t.parse().ok()?
+        };
+        (n.abs() <= 10_000_000).then_some(n)
     };
     if let Some(r) = s.strip_prefix('+') {
         return Some(if r.is_empty() { Adj::Step(1) } else { Adj::Rel(num(r)?) });
@@ -831,6 +834,13 @@ pub fn is_uri_arg(a: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn huge_numbers_are_refused_not_overflowed() {
+        assert!(parse_adj("+9223372036854775807", true).is_none());
+        assert!(parse_adj("99999999999999999:00", true).is_none());
+        assert!(matches!(parse_adj("+5", false), Some(Adj::Rel(5))));
+    }
 
     #[test]
     fn parse_survives_case_changes_in_length() {

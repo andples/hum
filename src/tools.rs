@@ -310,12 +310,13 @@ pub async fn call(core: &Core, name: &str, input: &Value) -> Result<Value> {
         }
         "create_playlist" => {
             let name = input["name"].as_str().ok_or_else(|| anyhow!("name required"))?;
+            // Albums first: a bad album URI then fails before an empty playlist is left behind.
+            let mut uris = strings(&input["uris"]);
+            uris.extend(expand_albums(core, &strings(&input["album_uris"])).await?);
             let p = sp
                 .create_playlist(name, input["description"].as_str().unwrap_or(""), input["public"].as_bool().unwrap_or(false))
                 .await?;
             let uri = p["uri"].as_str().ok_or_else(|| anyhow!("created playlist has no uri"))?.to_string();
-            let mut uris = strings(&input["uris"]);
-            uris.extend(expand_albums(core, &strings(&input["album_uris"])).await?);
             sp.playlist_add(&uri, &uris).await?;
             core.invalidate_playlists().await;
             Ok(json!({"uri": uri, "name": name, "tracks_added": uris.len()}))
@@ -402,7 +403,7 @@ pub async fn call(core: &Core, name: &str, input: &Value) -> Result<Value> {
                 "repeat_track" => sp.repeat("track").await?,
                 "repeat_context" => sp.repeat("context").await?,
                 "volume" => sp.volume(v.ok_or_else(|| anyhow!("value required"))?.clamp(0, 100) as u8).await?,
-                "seek" => sp.seek(v.ok_or_else(|| anyhow!("value required"))?.max(0) as u64 * 1000).await?,
+                "seek" => sp.seek((v.ok_or_else(|| anyhow!("value required"))?.clamp(0, 86_400) as u64) * 1000).await?,
                 other => bail!("unknown action {other}"),
             }
             ok()

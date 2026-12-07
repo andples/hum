@@ -3,7 +3,6 @@
 
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::io::Write;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -128,10 +127,7 @@ impl Log {
             "input": t.input, "output": t.output, "cache_write": t.cache_write, "cache_read": t.cache_read,
             "cost": t.cost,
         });
-        let _ = std::fs::create_dir_all(self.path.parent().unwrap());
-        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&self.path) {
-            let _ = writeln!(f, "{line}");
-        }
+        let _ = crate::paths::append_line(&self.path, &line.to_string());
     }
 
     fn entries(&self) -> Vec<Value> {

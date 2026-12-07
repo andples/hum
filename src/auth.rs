@@ -81,12 +81,21 @@ impl Auth {
         if let Some(dir) = self.path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        let tmp = self.path.with_extension("tmp");
-        std::fs::write(&tmp, serde_json::to_vec_pretty(t)?)?;
+        // Private from the first byte, and named per process so two writers (daemon, CLI,
+        // `hum mcp`) never rename each other's half-written file.
+        let tmp = self.path.with_extension(format!("tmp.{}", std::process::id()));
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create(true).truncate(true);
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        {
+            use std::io::Write;
+            let mut f = opts.open(&tmp)?;
+            f.write_all(&serde_json::to_vec_pretty(t)?)?;
+            f.sync_all()?;
         }
         std::fs::rename(&tmp, &self.path)?;
         Ok(())
@@ -181,7 +190,10 @@ impl Auth {
         let code = loop {
             let (mut sock, _) = listener.accept().await?;
             let mut buf = vec![0u8; 8192];
-            let n = sock.read(&mut buf).await?;
+            // A browser's preconnect sends nothing: don't let it block the real callback.
+            let Ok(Ok(n)) = tokio::time::timeout(std::time::Duration::from_secs(3), sock.read(&mut buf)).await else {
+                continue;
+            };
             let req = String::from_utf8_lossy(&buf[..n]);
             let Some(target) = req
                 .lines()
@@ -199,8 +211,9 @@ impl Auth {
             }
             let q: std::collections::HashMap<_, _> = u.query_pairs().into_owned().collect();
             if q.get("state") != Some(&state) {
-                respond(&mut sock, 400, "hum: state mismatch, try again").await;
-                bail!("OAuth state mismatch");
+                // Not our login (a stale tab, another page): ignore it and keep waiting.
+                respond(&mut sock, 400, "hum: this link is from another login; use the newest one").await;
+                continue;
             }
             if let Some(e) = q.get("error") {
                 respond(&mut sock, 400, &format!("hum: login failed ({e})")).await;

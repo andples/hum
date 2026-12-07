@@ -16,7 +16,17 @@ use crate::spotify::{slim_device, slim_state};
 pub async fn serve(core: Arc<Core>) -> Result<()> {
     let path = paths::socket();
     if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
+        paths::create_private_dir(dir)?;
+    }
+    // Only ever remove a stale socket, never some other file at that path.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileTypeExt;
+        if let Ok(m) = std::fs::symlink_metadata(&path)
+            && !m.file_type().is_socket()
+        {
+            anyhow::bail!("{} exists and isn't a socket", path.display());
+        }
     }
     if path.exists() {
         if UnixStream::connect(&path).await.is_ok() {

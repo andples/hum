@@ -2,7 +2,6 @@
 //! Shared by the daemon and the CLI; the app shows it in the command bar.
 
 use serde_json::{Value, json};
-use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -29,11 +28,24 @@ impl History {
 
     fn load(&self) -> Vec<Value> {
         let text = std::fs::read_to_string(&self.path).unwrap_or_default();
+        let lines = text.lines().count();
         let mut v: Vec<Value> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
         if v.len() > KEEP {
             v.drain(..v.len() - KEEP);
         }
+        // Grown past twice the limit (a daemon that restarts often never compacts): trim it now.
+        if lines > KEEP * 2 {
+            self.rewrite(&v);
+        }
         v
+    }
+
+    fn rewrite(&self, entries: &[Value]) {
+        let body: String = entries.iter().map(|e| format!("{e}\n")).collect();
+        let tmp = self.path.with_extension(format!("jsonl.tmp.{}", std::process::id()));
+        if std::fs::write(&tmp, body).is_ok() {
+            let _ = std::fs::rename(&tmp, &self.path);
+        }
     }
 
     /// Records one run. `kind` is command | agent | error; `tools` are the agent's steps.
@@ -53,15 +65,11 @@ impl History {
         if rewrite {
             entries.drain(..entries.len() - KEEP);
         }
-        let _ = std::fs::create_dir_all(self.path.parent().unwrap());
         if rewrite {
-            let body: String = entries.iter().map(|e| format!("{e}\n")).collect();
-            let tmp = self.path.with_extension("jsonl.tmp");
-            if std::fs::write(&tmp, body).is_ok() {
-                let _ = std::fs::rename(&tmp, &self.path);
-            }
-        } else if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&self.path) {
-            let _ = writeln!(f, "{e}");
+            let snapshot = entries.clone();
+            self.rewrite(&snapshot);
+        } else {
+            let _ = crate::paths::append_line(&self.path, &e.to_string());
         }
     }
 
