@@ -398,7 +398,7 @@ pub async fn play_uri(core: &Core, uri: &str) -> Result<String> {
     let sp = &core.sp;
     match spotify::uri_kind(uri) {
         Some("track") | Some("episode") => {
-            sp.play(None, Some(vec![uri.to_string()]), None).await?;
+            core.play_tracks(vec![uri.to_string()], None).await?;
             let t = sp.track(uri).await.unwrap_or(Value::Null);
             Ok(if t.is_null() { uri.to_string() } else { track_label(&t) })
         }

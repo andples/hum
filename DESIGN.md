@@ -23,6 +23,14 @@ Working name. Rename freely.
   macOS (`contrib/launchd`). It is a librespot-based Spotify Connect device, so hum drives it
   through the Web API like any other device. hum never plays audio itself. Chosen over
   spotify_player because hum only needs a backend, not a TUI.
+  - **No track lists.** spotifyd 0.4.2 (librespot 0.8.0, the newest) refuses every play
+    request given as `uris`, even one track: 403 "Restriction violated". Contexts (album,
+    playlist) and shuffle work. `Core::play_tracks` falls back on that error: one track plays
+    in its album from that track; more go into hum's private playlist "hum" (id in
+    `<state>/list-playlist`), the first 100 before playback starts and the rest after.
+    Switching to bare librespot wouldn't help; the fix would be in librespot-connect.
+  - **Autoplay on** (`autoplay = true`): when a context ends, similar songs follow, as in
+    Spotify's own apps. Music stops only when paused.
 - **Front ends:** a Mac menu-bar app (Swift) first. On Linux, Hyprland binds call
   `hum run …` until a front end exists.
 

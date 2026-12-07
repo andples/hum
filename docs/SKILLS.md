@@ -2,7 +2,7 @@
 
 A skill is a prompt for hum's agent saved under a name, with inputs. You run it by typing its
 name and the inputs: `play album damn shuffle`. This page covers everything a skill can rely
-on. `contrib/skills/` has 17 examples, from one line to a page.
+on. `contrib/skills/` has 18 examples, from one line to a page.
 
 ## The file
 
@@ -48,6 +48,12 @@ The inputs are only text. The model decides which words are the album and which 
 So inputs can be loose (`[length]` can be "an hour" or "20 songs"), and the body should say
 what the default is when an input is missing.
 
+**Free text finds skills too.** The agent's system prompt lists every skill, one line each
+(name, args, description; `agent::skills_index`). When a request matches one, even loosely
+("play likes songs shuffled"), the agent calls the `skill` tool for its body and follows it. So
+the `description` is what the agent matches on: make it say what the skill is for. The list is
+sorted, so the prompt cache holds until a skill changes.
+
 The agent's system prompt applies too (`src/agent.rs`, `SYSTEM`). Unless the body says
 otherwise:
 
@@ -71,10 +77,12 @@ agent's path shorter and cheaper:
 | `artist_albums`, `album_tracks` | discographies, track lists |
 | `top_items` | most-played tracks or artists: `short_term` ≈ 4 weeks, `medium_term` ≈ 6 months, `long_term` ≈ a year |
 | `recently_played` | the last 50 plays |
-| `liked_tracks` | Liked Songs, newest first, with `added_at` |
+| `liked_tracks` | a page (up to 50) of Liked Songs, newest first, with `added_at` |
+| `play_liked` | plays all Liked Songs (up to 1000), optionally shuffled; the list stays in the daemon |
 | `my_playlists`, `playlist_tracks` | the user's playlists (only ones they own or collaborate on can be read) |
 | `create_playlist`, `edit_playlist`, `add_to_playlist`, `remove_from_playlist` | playlists; `album_uris` adds whole albums in order |
-| `play`, `control`, `queue`, `transfer_playback` | playback |
+| `play`, `control`, `queue`, `transfer_playback` | playback (track lists fall back to a context on spotifyd; see DESIGN.md) |
+| `skill` | one skill's full instructions, by name |
 | `library` | like/save/follow, unlike, check |
 
 ## What Spotify won't give you

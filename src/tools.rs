@@ -68,8 +68,8 @@ pub fn definitions() -> Vec<Value> {
         tool("recently_played", "Tracks the user played recently, newest first.", json!({"limit": {"type": "integer", "minimum": 1, "maximum": 50}}), &[]),
         tool(
             "liked_tracks",
-            "The user's Liked Songs, most recently liked first.",
-            json!({"limit": {"type": "integer", "minimum": 1, "maximum": 500}, "offset": {"type": "integer", "minimum": 0}}),
+            "A page of the user's Liked Songs, most recently liked first. To play Liked Songs use play_liked instead.",
+            json!({"limit": {"type": "integer", "minimum": 1, "maximum": 50}, "offset": {"type": "integer", "minimum": 0}}),
             &[],
         ),
         tool("my_playlists", "The user's playlists (owned and followed). `mine` marks ones the user owns or collaborates on; only those can be read or edited.", json!({}), &[]),
@@ -129,6 +129,18 @@ pub fn definitions() -> Vec<Value> {
                 "shuffle": {"type": "boolean", "description": "Set shuffle before starting."}
             }),
             &[],
+        ),
+        tool(
+            "play_liked",
+            "Play the user's Liked Songs (all of them, newest first, or shuffled). Fetches them itself and returns only the count.",
+            json!({"shuffle": {"type": "boolean"}}),
+            &[],
+        ),
+        tool(
+            "skill",
+            "The full instructions of one of the user's skills (listed in the system prompt). Follow them.",
+            json!({"name": {"type": "string"}}),
+            &["name"],
         ),
         tool(
             "control",
@@ -348,6 +360,8 @@ pub async fn call(core: &Core, name: &str, input: &Value) -> Result<Value> {
             let offset = input["offset_uri"].as_str().map(|u| json!({"uri": to_uri(u).unwrap_or_else(|| u.to_string())}));
             if uris.is_empty() && ctx.is_none() {
                 sp.play(None, None, None).await?;
+            } else if ctx.is_none() {
+                core.play_tracks(uris, input["offset_uri"].as_str().map(|u| to_uri(u).unwrap_or_else(|| u.to_string()))).await?;
             } else {
                 sp.play(ctx.as_deref(), (!uris.is_empty()).then_some(uris), offset).await?;
             }
@@ -359,6 +373,18 @@ pub async fn call(core: &Core, name: &str, input: &Value) -> Result<Value> {
                 sp.shuffle(on).await?;
             }
             ok()
+        }
+        "play_liked" => {
+            let n = core.play_liked(input["shuffle"].as_bool().unwrap_or(false)).await?;
+            Ok(json!({"tracks": n}))
+        }
+        "skill" => {
+            let name = input["name"].as_str().unwrap_or("");
+            let s = crate::skills::all()
+                .into_iter()
+                .find(|s| s.name.eq_ignore_ascii_case(name) || s.file.eq_ignore_ascii_case(name))
+                .ok_or_else(|| anyhow!("no skill “{name}”"))?;
+            Ok(json!({"name": s.name, "args": s.args, "instructions": s.body}))
         }
         "control" => {
             let v = input["value"].as_i64();

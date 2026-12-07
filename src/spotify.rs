@@ -37,6 +37,12 @@ pub fn is_no_device(e: &anyhow::Error) -> bool {
         .is_some_and(|a| a.status == 404 && (a.reason == "NO_ACTIVE_DEVICE" || a.message.contains("device")))
 }
 
+/// The player refused the command. spotifyd (librespot 0.8) refuses every `uris` list this way,
+/// even one track, while contexts (album, playlist) play.
+pub fn is_restricted(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<ApiError>().is_some_and(|a| a.status == 403 && a.message.contains("Restriction violated"))
+}
+
 type Query<'a> = &'a [(&'a str, String)];
 
 impl Spotify {
@@ -290,6 +296,30 @@ impl Spotify {
         .await
     }
 
+    /// Up to `max` Liked Songs, newest first. After the first page (which gives the total) the
+    /// pages are read five at a time.
+    pub async fn saved_tracks_all(&self, max: usize) -> Result<Vec<Value>> {
+        let page = |offset: Option<usize>| async move {
+            match offset {
+                Some(o) => self.get("/me/tracks", &[("limit", "50".into()), ("offset", o.to_string())]).await.map(Some),
+                None => Ok(None),
+            }
+        };
+        let first = page(Some(0)).await?.unwrap_or_default();
+        let total = (first["total"].as_u64().unwrap_or(0) as usize).min(max);
+        let mut out = first["items"].as_array().cloned().unwrap_or_default();
+        let offsets: Vec<usize> = (50..total).step_by(50).collect();
+        for c in offsets.chunks(5) {
+            let at = |i: usize| c.get(i).copied();
+            let (a, b, d, e, f) = tokio::join!(page(at(0)), page(at(1)), page(at(2)), page(at(3)), page(at(4)));
+            for p in [a?, b?, d?, e?, f?].into_iter().flatten() {
+                out.extend(p["items"].as_array().cloned().unwrap_or_default());
+            }
+        }
+        out.truncate(max);
+        Ok(out)
+    }
+
     pub async fn my_playlists(&self) -> Result<Vec<Value>> {
         self.paged("/me/playlists", &[("limit", "50".into())], 2000).await
     }
@@ -347,6 +377,16 @@ impl Spotify {
         for chunk in uris.chunks(100) {
             self.req(Method::POST, &format!("/playlists/{}/items", id_of(id)), &[], Some(json!({"uris": chunk})))
                 .await?;
+        }
+        Ok(())
+    }
+
+    /// Replaces every item: the first 100 in one call, the rest appended.
+    pub async fn playlist_replace(&self, id: &str, uris: &[String]) -> Result<()> {
+        let first = &uris[..uris.len().min(100)];
+        self.req(Method::PUT, &format!("/playlists/{}/items", id_of(id)), &[], Some(json!({"uris": first}))).await?;
+        if uris.len() > 100 {
+            self.playlist_add(id, &uris[100..]).await?;
         }
         Ok(())
     }
@@ -510,6 +550,14 @@ pub fn slim_state(s: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restriction_is_recognised() {
+        let e = |status, message: &str| anyhow::Error::new(ApiError { status, reason: "UNKNOWN".into(), message: message.into() });
+        assert!(is_restricted(&e(403, "Player command failed: Restriction violated")));
+        assert!(!is_restricted(&e(403, "Premium required")));
+        assert!(!is_restricted(&e(404, "Restriction violated")));
+    }
 
     #[test]
     fn ids_and_uris() {

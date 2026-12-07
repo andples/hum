@@ -61,8 +61,31 @@ simple requests like playing, queueing or controlling one named thing.";
 
 async fn system_prompt(core: &Core, advisor: bool) -> String {
     let extra = core.cfg.read().await.agent.instructions.clone();
-    let base = if advisor { format!("{SYSTEM}{ADVISOR_NOTE}") } else { SYSTEM.to_string() };
+    let mut base = if advisor { format!("{SYSTEM}{ADVISOR_NOTE}") } else { SYSTEM.to_string() };
+    base.push_str(&skills_index(&crate::skills::all()));
     if extra.trim().is_empty() { base } else { format!("{base}\n\nUser preferences:\n{extra}") }
+}
+
+/// The user's skills, one line each, sorted (so the prompt cache holds until a skill changes).
+pub fn skills_index(skills: &[crate::skills::Skill]) -> String {
+    if skills.is_empty() {
+        return String::new();
+    }
+    let mut s = String::from(
+        "\n\nThe user's skills: saved ways to do common requests. When a request matches one, even \
+loosely or misspelled, call skill(name) first and follow its instructions instead of working it out \
+yourself.",
+    );
+    for k in skills {
+        s.push_str(&format!("\n- {}", k.name));
+        if !k.args.is_empty() {
+            s.push_str(&format!(" {}", k.args));
+        }
+        if !k.description.is_empty() {
+            s.push_str(&format!(": {}", k.description));
+        }
+    }
+    s
 }
 
 fn user_text(input: &str) -> String {
@@ -290,6 +313,16 @@ pub async fn run_claude_cli(core: &Core, input: &str, events: Events<'_>, spent:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn skills_index_lists_name_args_description() {
+        let k = crate::skills::parse("play_liked", "---\ndescription: Play your Liked Songs\nargs: [shuffle]\n---\nbody").unwrap();
+        let s = skills_index(&[k]);
+        assert!(s.contains("call skill(name)"));
+        assert!(s.ends_with("\n- play liked [shuffle]: Play your Liked Songs"));
+        assert!(!s.contains("body"));
+        assert_eq!(skills_index(&[]), "");
+    }
 
     #[test]
     fn date_format() {

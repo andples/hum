@@ -1,6 +1,6 @@
 //! Shared state and request routing, used by the daemon and by the CLI when no daemon runs.
 
-use anyhow::{Result, bail};
+use anyhow::{Result, anyhow, bail};
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 use tokio::sync::{Mutex, OnceCell, RwLock};
@@ -14,6 +14,9 @@ use crate::skills;
 use crate::paths;
 use crate::spotify::{self, Spotify};
 use crate::usage::{self, Tally};
+
+/// Liked Songs played at most: each 50 is one request.
+const LIKED_MAX: usize = 1000;
 
 /// Progress callback for long requests (agent tool calls).
 pub type Events<'a> = &'a (dyn Fn(Value) + Send + Sync);
@@ -92,6 +95,85 @@ impl Core {
 
     pub async fn invalidate_playlists(&self) {
         *self.playlists.lock().await = None;
+    }
+
+    /// Plays tracks as a list. A player that refuses lists (spotifyd) gets a context instead:
+    /// one track plays in its album from that track; more go into hum's own playlist.
+    /// Either way, when they run out the player carries on (autoplay).
+    pub async fn play_tracks(&self, uris: Vec<String>, offset: Option<String>) -> Result<()> {
+        let at = |u: &Option<String>| u.as_ref().map(|u| json!({"uri": u}));
+        match self.sp.play(None, Some(uris.clone()), at(&offset)).await {
+            Err(e) if spotify::is_restricted(&e) && !uris.is_empty() => {}
+            other => return other,
+        }
+        if uris.len() == 1 {
+            let album = self.sp.track(&uris[0]).await?["album"]["uri"].as_str().map(str::to_string);
+            if let Some(album) = album {
+                return self.sp.play(Some(&album), None, Some(json!({"uri": uris[0]}))).await;
+            }
+        }
+        // Start on the first 100, then append the rest while it plays.
+        let id = self.list_playlist().await?;
+        let (head, rest) = uris.split_at(uris.len().min(100));
+        let offset = match offset {
+            Some(u) if !head.contains(&u) => {
+                self.sp.playlist_replace(&id, &uris).await?;
+                return self.sp.play(Some(&format!("spotify:playlist:{id}")), None, Some(json!({"uri": u}))).await;
+            }
+            o => at(&o).unwrap_or(json!({"position": 0})),
+        };
+        self.sp.playlist_replace(&id, head).await?;
+        self.sp.play(Some(&format!("spotify:playlist:{id}")), None, Some(offset)).await?;
+        self.sp.playlist_add(&id, rest).await
+    }
+
+    /// hum's private playlist for playing lists of tracks, kept by id in the state dir.
+    /// Made again if it was deleted or isn't the user's.
+    async fn list_playlist(&self) -> Result<String> {
+        let file = paths::state_dir().join("list-playlist");
+        if let Ok(id) = std::fs::read_to_string(&file) {
+            let id = id.trim().to_string();
+            if let Ok(p) = self.sp.playlist(&id).await
+                && p["owner"]["id"].as_str() == Some(self.me_id().await?.as_str())
+            {
+                return Ok(id);
+            }
+        }
+        let p = self
+            .sp
+            .create_playlist("hum", "What hum is playing as a list of tracks. hum replaces it each time.", false)
+            .await?;
+        let id = p["id"].as_str().ok_or_else(|| anyhow!("new playlist has no id"))?.to_string();
+        std::fs::create_dir_all(paths::state_dir())?;
+        std::fs::write(&file, &id)?;
+        self.invalidate_playlists().await;
+        Ok(id)
+    }
+
+    /// Plays Liked Songs (up to `LIKED_MAX`, newest first), fetched here so the list never
+    /// reaches the agent. Returns how many.
+    pub async fn play_liked(&self, shuffle: bool) -> Result<usize> {
+        let mut uris: Vec<String> = self
+            .sp
+            .saved_tracks_all(LIKED_MAX)
+            .await?
+            .iter()
+            .filter_map(|i| i["track"]["uri"].as_str().map(str::to_string))
+            .collect();
+        if uris.is_empty() {
+            bail!("no Liked Songs");
+        }
+        if shuffle {
+            use rand::seq::SliceRandom;
+            uris.shuffle(&mut rand::rng());
+        }
+        self.play_tracks(uris.clone(), None).await?;
+        // Loading a new context resets shuffle on spotifyd; set it after, retrying once.
+        if self.sp.shuffle(shuffle).await.is_err() {
+            tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+            self.sp.shuffle(shuffle).await?;
+        }
+        Ok(uris.len())
     }
 
     /// Routes input: alias → skill → fixed command → agent.
