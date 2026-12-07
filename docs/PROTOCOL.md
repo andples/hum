@@ -44,7 +44,7 @@ an error.
 
 | method | params | result |
 |---|---|---|
-| `ping` | — | `{"version": "0.1.0"}` |
+| `ping` | — | `{"version": "0.1.0", "spotify_requests": n}` (requests to Spotify since start) |
 | `run` | `{"input": str}` | `Outcome` |
 | `ask` | `{"input": str}` | `Outcome` (always the agent) |
 | `complete` | `{"input": str}` | `{"items": [Completion]}` |
@@ -57,6 +57,9 @@ an error.
 | `reset` | — | `{"reset": true}`. Forgets the agent conversation |
 | `skills` | — | `[Skill]` |
 | `history` | `{"limit": n}` (optional, default 50) | `[HistoryEntry]`, newest first |
+| `headphones_left` | — | `{"hum_active": bool, "was_playing": bool}`. Pauses hum's player if it was playing and locks the speakers |
+| `handoff` | `{"reason": "headphones"\|"lock"\|"sleep", "was_playing": bool}` | `{"action": "moved"\|"paused"\|"none", "message": str}` |
+| `come_back` | — | `{"action": "moved"\|"none", "message": str}` |
 
 ### `run`
 
@@ -148,6 +151,27 @@ the raw typed text works too, and the agent handles it.
 There is no push channel yet. Poll `status` while the UI is visible, roughly every 1–3 s.
 The daemon reuses a state it read in the last 1.5 s, except within 3 s of a player command
 (state is read fresh then, since Spotify reports changes late). `devices` is always fresh.
+
+## Walking away
+
+The front end detects that the user left and tells the daemon. Config: `spotify.away_device`,
+`spotify.headphones_left` (`"pause"` default, or `"follow"`), `spotify.away_on`
+(`["headphones", "sleep"]` default; `"lock"` too), `spotify.return_on_unlock` (default false).
+
+- **Headphones left** (the default output was Bluetooth or AirPlay and changed, with
+  `headphones_left = "pause"`): call `headphones_left` at once, then `handoff` with
+  `reason: "headphones"` and its `was_playing`. Never send `device <hum>` or `play` after it.
+- **Lock / sleep** (when in `away_on`): `handoff` with that reason.
+- **`handoff`:** does nothing unless hum's player is active and playing (or `was_playing`).
+  Then, if `away_device` is listed, transfers there playing (queue, context and position
+  kept): `"Moved to iPhone"`. Otherwise pauses: `"Paused: headphones disconnected"` or
+  `"Paused: iPhone not available"`. `message` is for a toast; empty means say nothing.
+- **Speaker lock.** `headphones_left` and `handoff` lock the speakers while hum is active. Until
+  the user issues a recorded command, `run` with `"record": false` and input `play` or
+  `toggle` is refused (answered with a `command` Outcome "Not resumed: headphones disconnected",
+  and nothing plays). Any recorded `run` or `ask` unlocks.
+- **`come_back`** (on unlock, only with `return_on_unlock`): if `away_device` is playing, moves
+  it to hum's player.
 
 ## Skills
 

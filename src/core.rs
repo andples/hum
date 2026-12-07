@@ -41,6 +41,9 @@ pub struct Core {
     lists_refused: std::sync::atomic::AtomicBool,
     /// Liked Songs URIs with the total and newest URI they were read at, reused while those match.
     liked: Mutex<Option<(u64, String, Vec<String>)>>,
+    /// Set when headphones left or playback was handed off: automatic resumes (the Mac app's
+    /// unrecorded `play`) are refused until the user issues any recorded command.
+    pub speakers_locked: std::sync::atomic::AtomicBool,
     /// Destructive kinds the last agent run was refused: a "yes" next permits these.
     consent: Mutex<Vec<crate::permit::Kind>>,
     /// Bumped by every list play: a background append stops when a newer list replaces its own.
@@ -78,6 +81,7 @@ impl Core {
             liked: Mutex::new(None),
             list_gen: Default::default(),
             consent: Mutex::new(Vec::new()),
+            speakers_locked: Default::default(),
             volume: Mutex::new(None),
             history: History::default(),
             usage: usage::Log::default(),
@@ -497,7 +501,136 @@ impl Core {
         }
     }
 
+    // ---- walking away ----
+
+    /// Fresh player state: (hum's player is active, it's playing).
+    async fn hum_playing(&self) -> Result<(bool, bool, Option<Value>)> {
+        self.sp.player_changed();
+        let st = self.sp.state().await?;
+        let want = self.cfg.read().await.spotify.device.to_lowercase();
+        let active = st.as_ref().is_some_and(|s| {
+            !want.is_empty() && s["device"]["name"].as_str().unwrap_or("").to_lowercase().contains(&want)
+        });
+        let playing = st.as_ref().is_some_and(|s| s["is_playing"] == true);
+        Ok((active, playing, st))
+    }
+
+    /// Headphones disconnected: pause hum's player straight away if it was playing, and lock
+    /// the speakers. Returns whether it was playing (for `handoff`).
+    pub async fn headphones_left(&self) -> Result<Value> {
+        use std::sync::atomic::Ordering::Relaxed;
+        let (active, playing, _) = self.hum_playing().await?;
+        if active {
+            self.speakers_locked.store(true, Relaxed);
+        }
+        if active && playing {
+            self.sp.pause().await?;
+        }
+        Ok(json!({"hum_active": active, "was_playing": active && playing}))
+    }
+
+    /// The user walked away (`reason`: headphones, lock, sleep): move hum's playback to
+    /// `spotify.away_device` if it's listed, otherwise pause it. Never resumes on hum.
+    pub async fn handoff(&self, reason: &str, was_playing: bool) -> Result<Value> {
+        use std::sync::atomic::Ordering::Relaxed;
+        let away = self.cfg.read().await.spotify.away_device.clone();
+        let (active, playing, _) = self.hum_playing().await?;
+        let devices = if active && !away.is_empty() { self.sp.devices().await.unwrap_or_default() } else { vec![] };
+        let target = devices.iter().find(|d| d["name"].as_str().unwrap_or("").to_lowercase().contains(&away.to_lowercase()) && !away.is_empty());
+        let action = away_action(active, playing || was_playing, target.is_some());
+        if active {
+            self.speakers_locked.store(true, Relaxed);
+        }
+        let message = match action {
+            Away::Nothing => String::new(),
+            Away::Move => {
+                let d = target.unwrap();
+                self.sp.transfer(d["id"].as_str().unwrap_or_default(), true).await?;
+                format!("Moved to {}", d["name"].as_str().unwrap_or(&away))
+            }
+            Away::Pause => {
+                if playing {
+                    self.sp.pause().await?;
+                }
+                match reason {
+                    "headphones" => "Paused: headphones disconnected".to_string(),
+                    _ if away.is_empty() => "Paused".to_string(),
+                    _ => format!("Paused: {away} not available"),
+                }
+            }
+        };
+        if !message.is_empty() {
+            self.history.add(&format!("handoff ({reason})"), "command", &message, vec![], Value::Null);
+        }
+        Ok(json!({"action": action.name(), "message": message}))
+    }
+
+    /// Back at the Mac (`spotify.return_on_unlock`): if `away_device` is playing, move it to hum.
+    pub async fn come_back(&self) -> Result<Value> {
+        let (away, want) = {
+            let c = self.cfg.read().await;
+            (c.spotify.away_device.to_lowercase(), c.spotify.device.to_lowercase())
+        };
+        self.sp.player_changed();
+        let st = self.sp.state().await?;
+        let on_away = st.as_ref().is_some_and(|s| {
+            s["is_playing"] == true && !away.is_empty() && s["device"]["name"].as_str().unwrap_or("").to_lowercase().contains(&away)
+        });
+        if !on_away || want.is_empty() {
+            return Ok(json!({"action": "none", "message": ""}));
+        }
+        let hum = self.sp.devices().await?.into_iter().find(|d| d["name"].as_str().unwrap_or("").to_lowercase().contains(&want));
+        let Some(hum) = hum else { return Ok(json!({"action": "none", "message": ""})) };
+        self.sp.transfer(hum["id"].as_str().unwrap_or_default(), true).await?;
+        self.speakers_locked.store(false, std::sync::atomic::Ordering::Relaxed);
+        Ok(json!({"action": "moved", "message": format!("Back on {}", hum["name"].as_str().unwrap_or("hum"))}))
+    }
+
     pub async fn reset(&self) {
         *self.convo.lock().await = Convo::default();
+    }
+}
+
+/// What walking away does.
+#[derive(Debug, PartialEq, Clone, Copy)]
+pub enum Away {
+    Nothing,
+    /// Transfer to the away device, playing.
+    Move,
+    /// Pause hum's player (nothing to hand over to).
+    Pause,
+}
+
+impl Away {
+    pub fn name(self) -> &'static str {
+        match self {
+            Away::Nothing => "none",
+            Away::Move => "moved",
+            Away::Pause => "paused",
+        }
+    }
+}
+
+/// hum's player active and playing (or it was, before `headphones_left` paused it): hand over
+/// if the away device is listed, else pause. Anything else is none of hum's business.
+pub fn away_action(hum_active: bool, playing: bool, away_listed: bool) -> Away {
+    match (hum_active && playing, away_listed) {
+        (false, _) => Away::Nothing,
+        (true, true) => Away::Move,
+        (true, false) => Away::Pause,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn away_decisions() {
+        assert_eq!(away_action(true, true, true), Away::Move);
+        assert_eq!(away_action(true, true, false), Away::Pause);
+        assert_eq!(away_action(true, false, true), Away::Nothing);
+        assert_eq!(away_action(false, true, true), Away::Nothing);
+        assert_eq!(away_action(false, false, false), Away::Nothing);
     }
 }

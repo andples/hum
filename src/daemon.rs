@@ -137,6 +137,17 @@ async fn connection(core: Arc<Core>, stream: UnixStream) -> Result<()> {
     Ok(())
 }
 
+/// True when this request is an automatic resume to refuse. A recorded request unlocks.
+fn speakers_guard(core: &Core, method: &str, input: &str, recorded: bool) -> Result<bool> {
+    use std::sync::atomic::Ordering::Relaxed;
+    if recorded {
+        core.speakers_locked.store(false, Relaxed);
+        return Ok(false);
+    }
+    let resume = method == "run" && matches!(commands::parse(input), Some(commands::Cmd::Resume | commands::Cmd::Toggle));
+    Ok(resume && core.speakers_locked.load(Relaxed))
+}
+
 /// Every protocol method. Also used by the CLI without a daemon.
 pub async fn dispatch(core: &Core, method: &str, params: &Value, events: &(dyn Fn(Value) + Send + Sync)) -> Result<Value> {
     let input = || params["input"].as_str().unwrap_or("").to_string();
@@ -155,6 +166,11 @@ pub async fn dispatch(core: &Core, method: &str, params: &Value, events: &(dyn F
                 events(ev);
             };
             let text = input();
+            // The speakers stay locked after headphones left: an automatic resume (the app's
+            // unrecorded `play`) is refused; anything the user issues unlocks them.
+            if speakers_guard(core, method, &text, params["record"] != false)? {
+                return Ok(serde_json::to_value(commands::Outcome::cmd("Not resumed: headphones disconnected"))?);
+            }
             let result = if method == "run" { core.run(&text, &record).await } else { core.ask(&text, &record).await };
             let tools = tools.into_inner().unwrap();
             // `"record": false`: a front end's live updates (a volume slider) stay out of history.
@@ -176,6 +192,9 @@ pub async fn dispatch(core: &Core, method: &str, params: &Value, events: &(dyn F
                 }
             }
         }
+        "headphones_left" => core.headphones_left().await?,
+        "handoff" => core.handoff(params["reason"].as_str().unwrap_or("away"), params["was_playing"] == true).await?,
+        "come_back" => core.come_back().await?,
         "skills" => json!(crate::skills::all()),
         "history" => json!(core.history.recent(params["limit"].as_u64().unwrap_or(50) as usize)),
         "complete" => json!({"items": commands::complete(core, &input()).await?}),
@@ -205,4 +224,24 @@ pub async fn dispatch(core: &Core, method: &str, params: &Value, events: &(dyn F
         }
         other => bail!("unknown method: {other}"),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::Ordering::Relaxed;
+
+    #[test]
+    fn speakers_guard_refuses_automatic_resumes_until_the_user_acts() {
+        let core = Core::new(crate::config::Config::default()).unwrap();
+        assert!(!speakers_guard(&core, "run", "play", false).unwrap(), "not locked: allowed");
+        core.speakers_locked.store(true, Relaxed);
+        assert!(speakers_guard(&core, "run", "play", false).unwrap());
+        assert!(speakers_guard(&core, "run", "toggle", false).unwrap());
+        assert!(!speakers_guard(&core, "run", "vol 40", false).unwrap(), "the volume slider still works");
+        assert!(!speakers_guard(&core, "run", "device hum", false).unwrap());
+        assert!(core.speakers_locked.load(Relaxed), "unrecorded requests don't unlock");
+        assert!(!speakers_guard(&core, "run", "play", true).unwrap(), "the user's play goes through");
+        assert!(!core.speakers_locked.load(Relaxed));
+    }
 }

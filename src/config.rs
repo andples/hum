@@ -34,6 +34,15 @@ pub struct SpotifyConfig {
     pub take_over: bool,
     /// Shell command that restarts the player for `device` when it isn't listed.
     pub player_restart: String,
+    /// Where music goes when you walk away from the Mac (part of a device name, e.g. "iPhone").
+    pub away_device: String,
+    /// When headphones (Bluetooth, AirPlay) disconnect while hum plays: "pause" (never the
+    /// speakers; hand over to `away_device` if it's there) or "follow" (restart on the new output).
+    pub headphones_left: String,
+    /// What counts as walking away: "headphones", "lock", "sleep".
+    pub away_on: Vec<String>,
+    /// On unlocking the Mac, move playback back from `away_device` to `device`.
+    pub return_on_unlock: bool,
 }
 
 impl Default for SpotifyConfig {
@@ -45,6 +54,10 @@ impl Default for SpotifyConfig {
             volume_step: 5,
             take_over: true,
             player_restart: String::new(),
+            away_device: String::new(),
+            headphones_left: "pause".into(),
+            away_on: vec!["headphones".into(), "sleep".into()],
+            return_on_unlock: false,
         }
     }
 }
@@ -164,6 +177,13 @@ take_over = true
 # macOS:  launchctl kickstart -k gui/$(id -u)/com.andples.hum.spotifyd
 # Linux:  systemctl --user restart spotifyd
 player_restart = ""
+# Walking away: hand playback to this device (part of its name), e.g. "iPhone".
+away_device = ""
+# Headphones disconnect while hum plays: "pause" (never the speakers) or "follow".
+headphones_left = "pause"
+# What counts as walking away: "headphones", "lock", "sleep".
+away_on = ["headphones", "sleep"]
+return_on_unlock = false
 
 [agent]
 # "api" (Anthropic API key), "claude-cli" (your logged-in `claude`), or "off"
