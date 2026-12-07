@@ -129,6 +129,13 @@ Open (proposed to the owner, not done):
 - **Token refresh lock across processes** (flock).
 - **Search ranking:** Spotify's top album for "humble" is now SAINt JHN's *Humble*, so the
   exact-name rule prefers it over Kendrick's track.
+- **Follow-ups go to fixed commands:** "play the third one" right after an agent list played
+  the album *The Third One*. While a conversation is live, references like that should go to
+  the agent.
+- **The app's 10 s status poll** is ~8,600 Spotify calls a day; push state (above) or slow
+  it when paused.
+- **Voice start** runs `AVAudioEngine` setup on the main thread before the bar draws.
+- **`fields=`** on playlist reads; no overall timeout on an agent run.
 - **Smaller items:** timing in history/usage rows; a shared search cache for `complete` and
   `run`; prewarm at daemon start; `reload` doesn't change the Spotify client id; Hyprland
   export doesn't quote the binary path.
