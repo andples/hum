@@ -35,20 +35,29 @@ final class Voice {
         if recognizer.supportsOnDeviceRecognition { req.requiresOnDeviceRecognition = true }
         req.addsPunctuation = false
         request = req
-        let input = engine.inputNode
-        let format = input.outputFormat(forBus: 0)
-        input.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in req.append(buffer) }
+        Self.tap(engine.inputNode, into: req)
         engine.prepare()
         try engine.start()
-        task = recognizer.recognitionTask(with: req) { [weak self] result, error in
+        task = Self.recognize(recognizer, req) { [weak self] partial, ended in
+            guard let self else { return }
+            if let partial { self.text = partial; self.onPartial?(partial) }
+            if ended { self.done() }
+        }
+    }
+
+    // The audio tap and the recogniser call back on their own threads. These are built outside
+    // the main actor so the closures carry no main-actor isolation.
+    nonisolated private static func tap(_ input: AVAudioInputNode, into req: SFSpeechAudioBufferRecognitionRequest) {
+        let format = input.outputFormat(forBus: 0)
+        input.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in req.append(buffer) }
+    }
+
+    nonisolated private static func recognize(_ r: SFSpeechRecognizer, _ req: SFSpeechAudioBufferRecognitionRequest,
+                                              update: @escaping @MainActor (String?, Bool) -> Void) -> SFSpeechRecognitionTask {
+        r.recognitionTask(with: req) { result, error in
             let partial = result?.bestTranscription.formattedString
-            let final = result?.isFinal ?? false
-            let failed = error != nil
-            DispatchQueue.main.async {
-                guard let self else { return }
-                if let partial { self.text = partial; self.onPartial?(partial) }
-                if final || failed { self.done() }
-            }
+            let ended = (result?.isFinal ?? false) || error != nil
+            DispatchQueue.main.async { update(partial, ended) }
         }
     }
 

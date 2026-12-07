@@ -70,7 +70,10 @@ final class Hotkeys {
                               MemoryLayout<EventHotKeyID>.size, nil, &hid)
             let pressed = GetEventKind(event) == UInt32(kEventHotKeyPressed)
             let id = hid.id
-            MainActor.assumeIsolated { Hotkeys.current?.fire(id, pressed: pressed) }
+            // Hand off through the main queue rather than asserting isolation here: Carbon can
+            // deliver this while a permission prompt is up, and the executor check in
+            // `MainActor.assumeIsolated` crashed there (2026-12-07, holding the voice key).
+            DispatchQueue.main.async { Hotkeys.current?.fire(id, pressed: pressed) }
             return noErr
         }, 2, &specs, nil, nil)
     }

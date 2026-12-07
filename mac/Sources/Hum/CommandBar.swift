@@ -483,7 +483,7 @@ struct BarView: View {
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
             .strokeBorder(Color(c.muted).opacity(0.28), lineWidth: 1))
         .environment(\.colorScheme, c.dark ? .dark : .light)
-        .onChange(of: model.layoutToken) { _, _ in DispatchQueue.main.async { (NSApp.delegate as? AppDelegate)?.bar.relayout() } }
+        .onChange(of: model.layoutToken) { _, _ in DispatchQueue.main.async { (NSApp.delegate as? AppDelegate)?.bar?.relayout() } }
     }
 
     /// The footer's actions, Sol style: label, keys, and the Return action in the accent colour.
