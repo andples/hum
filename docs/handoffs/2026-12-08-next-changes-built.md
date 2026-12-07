@@ -63,6 +63,16 @@ asked for. Section 6 is waiting on the owner.
 Also: agent runs give up after 10 minutes. A resume on an already-playing iPhone (403
 "Restriction violated") counts as success.
 
+## Verified live after review fixes
+- The owner's scenario: another device playing → `surprise me` → plays on `hum`, and the
+  follow-up remembers the pick. No 400, no retry needed.
+- `handoff` pause branch with `away_device` not listed: "Paused: headphones disconnected",
+  then the automatic `play` refused. Config restored to `away_device = "iPhone"`.
+- **The iPhone drops off the device list** some minutes after its Spotify app goes to the
+  background. At 10:44 it was gone, half an hour after it was listed. So with the phone
+  idle, walking away pauses instead of moving. Measuring how long it stays listed is still
+  open.
+
 ## Not verified live
 - Real AirPods leaving, screen lock, lid close. Read `~/Library/Logs/hum-app.log`: the
   `audio output:` and `away (…)` lines carry ms timings.
