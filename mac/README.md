@@ -40,8 +40,11 @@ HUM_TEST_SOCKET=~/.local/state/hum/hum.sock swift test   # plus a test against t
 - **Audio output:** spotifyd keeps the output device it started with. When the Mac's default
   output changes (headphones connect), the app restarts `com.andples.hum.spotifyd` and, if
   hum was playing, moves playback back to it.
-- **Voice:** Speech framework, on device when supported. The live transcript fills the bar and is
-  sent to `run` unchanged on release; the result shows in the bar.
+- **Voice:** the voice key (⌃⌥V) starts dictation into the bar; the transcript appears as you
+  speak. Return sends it, Esc cancels, and typing or the voice key again stops listening so the
+  text can be edited first. Speech framework, on device when supported, with the user's
+  language falling back to US English. Failures show in the bar (Tab for the full error), and
+  each step is logged to `~/Library/Logs/hum-app.log` (`voice:` lines).
 - **Menu bar:** an icon that changes with playback (polls every 10 s). Click opens the bar;
   right-click has Reload Config, Settings and Quit.
 

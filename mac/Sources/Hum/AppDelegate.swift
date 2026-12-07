@@ -49,7 +49,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             forName: NSNotification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String), object: nil, queue: .main
         ) { _ in MainActor.assumeIsolated { (NSApp.delegate as? AppDelegate)?.registerKeys() } }
 
-        voice.onPartial = { [weak self] text in self?.bar.model.text = text }
+        voice.onPartial = { [weak self] text in
+            guard let self, self.bar.model.listening else { return }
+            self.bar.model.text = text
+            self.bar.model.caretToken += 1
+        }
+        voice.onEnded = { [weak self] error in
+            guard let self else { return }
+            let heard = !self.bar.model.text.trimmingCharacters(in: .whitespaces).isEmpty
+            if let error, !heard {
+                self.bar.model.voiceFailed(Self.voiceLabel(error), detail: Voice.describe(error))
+            } else {
+                self.bar.model.endListening()
+            }
+        }
+        bar.model.stopListening = { [weak self] in self?.voice.stop() }
         audioOutput = AudioOutputFollower(client: client)
         audioOutput.start()
 
@@ -169,46 +183,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func hotkeyDown(_ b: Hotkeys.Binding) {
         switch b.command {
         case ":bar": bar.toggle()
-        case ":voice": startVoice()
+        case ":voice": toggleVoice()
         case let c where c.hasPrefix(":"): break
         default: run(b.command)
         }
     }
 
-    private func hotkeyUp(_ b: Hotkeys.Binding) {
-        if b.command == ":voice" { stopVoice() }
-    }
+    private func hotkeyUp(_ b: Hotkeys.Binding) {}
 
-    // MARK: - Voice (hold to talk)
+    // MARK: - Voice (press to dictate into the bar, Return to send)
 
-    private var voiceHeld = false
-
-    private func startVoice() {
-        voiceHeld = true
+    /// The voice key starts dictation into the bar; pressed again, it stops and leaves the
+    /// transcript to edit. Return sends, Esc cancels, typing takes over from the microphone.
+    private func toggleVoice() {
+        if voice.isListening {
+            bar.model.endListening()
+            return
+        }
         Task { @MainActor in
-            guard await Voice.authorize() else {
-                toast.show("Microphone", .error, seconds: 3)
+            if let missing = await Voice.authorize() {
+                if !bar.isVisible { bar.show() }
+                bar.model.voiceFailed("\(missing) not allowed",
+                                      detail: "System Settings → Privacy & Security → \(missing): turn on Hum.")
                 return
             }
-            guard voiceHeld else { return }   // released while the permission prompt was up
+            if bar.isVisible { bar.model.listening = true; bar.model.text = "" } else { bar.show(listening: true) }
             do {
-                bar.show(listening: true)
                 try voice.start()
             } catch {
-                bar.hide()
-                toast.show("Voice unavailable", .error, seconds: 3)
+                bar.model.voiceFailed("Voice unavailable", detail: "\(error)")
             }
         }
     }
 
-    private func stopVoice() {
-        voiceHeld = false
-        guard voice.isListening else { return }
-        voice.stop { [weak self] text in
-            guard let self else { return }
-            self.bar.model.listening = false
-            // Voice runs show in the bar, like typed ones.
-            if text.isEmpty { self.bar.hide() } else { self.bar.model.start(text) }
+    /// A short label for a recogniser error; the full text goes under Details.
+    static func voiceLabel(_ error: Error) -> String {
+        let e = error as NSError
+        switch (e.domain, e.code) {
+        case ("kAFAssistantErrorDomain", 1110): return "No speech heard"
+        case ("kAFAssistantErrorDomain", 1700): return "Speech Recognition not allowed"
+        case ("kAFAssistantErrorDomain", 1101), ("kAFAssistantErrorDomain", 1107): return "Dictation unavailable"
+        default: return "Voice failed"
         }
     }
 

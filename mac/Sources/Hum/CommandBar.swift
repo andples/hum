@@ -55,6 +55,8 @@ final class BarModel: ObservableObject {
     /// The middle is taller than `maxBody`: show it in a scroll view.
     @Published var scrolls = false { didSet { if scrolls != oldValue { bump() } } }
 
+    /// Stops dictation and keeps the transcript (set by the app delegate).
+    var stopListening: (() -> Void)?
     /// A fixed command finished: the bar closes and shows `message` as a toast.
     var commandDone: ((String, Bool) -> Void)?
     var close: (() -> Void)?
@@ -187,6 +189,7 @@ final class BarModel: ObservableObject {
 
     /// Return.
     func enter() {
+        if listening { endListening() }
         if mode == .editor { editorCommit(); return }
         if mode == .history { accept(runIfReady: true); return }
         let input = text.trimmingCharacters(in: .whitespaces)
@@ -256,6 +259,29 @@ final class BarModel: ObservableObject {
 }
 
 extension BarModel {
+    /// Dictation is over (Return, typing, the voice key again, or the recogniser finished):
+    /// the transcript stays in the input to edit or send.
+    func endListening() {
+        guard listening else { return }
+        stopListening?()
+        listening = false
+        caretToken += 1
+        textChanged()
+    }
+
+    /// The user typed while dictation was running: stop listening so it doesn't overwrite them.
+    func userEditedWhileListening() {
+        stopListening?()
+        listening = false
+    }
+
+    /// Voice couldn't start or failed with nothing heard.
+    func voiceFailed(_ label: String, detail: String?) {
+        listening = false
+        text = ""
+        run = Run(input: "voice", message: label, failed: true, working: false, detail: detail)
+    }
+
     func openEditor(_ p: Param) {
         debounce?.cancel()
         let v = p.value ?? p.lower
@@ -402,6 +428,7 @@ final class CommandBar: NSObject, NSWindowDelegate {
         poll?.invalidate()
         poll = nil
         panel.setIsVisible(false)
+        if model.listening { model.stopListening?() }
         model.listening = false
     }
 
@@ -490,6 +517,7 @@ struct BarView: View {
     private var hints: [(String, [String], Bool)] {
         switch model.mode {
         case .input:
+            if model.listening { return [("Cancel", ["esc"], false), ("Send", ["↩"], true)] }
             guard !model.text.trimmingCharacters(in: .whitespaces).isEmpty else { return [] }
             let ask = model.selected.map { model.items.indices.contains($0) && model.items[$0].kind == "agent" } ?? true
             return (model.items.isEmpty ? [] : [("Complete", ["⇥"], false)]) + [(ask ? "Ask" : "Run", ["↩"], true)]
@@ -893,7 +921,7 @@ private struct InputField: NSViewRepresentable {
 
     func updateNSView(_ f: NSTextField, context: Context) {
         f.textColor = colors.foreground
-        f.isEditable = !model.listening
+        f.isEditable = true
         // While editing a param, the field takes a typed value; the param's name is the hint.
         let hint = model.editor?.param.title ?? ""
         if f.placeholderAttributedString?.string != hint {
@@ -921,6 +949,7 @@ private struct InputField: NSViewRepresentable {
 
         func controlTextDidChange(_ n: Notification) {
             guard let f = n.object as? NSTextField else { return }
+            if model.listening { model.userEditedWhileListening() }
             model.text = f.stringValue
         }
 
