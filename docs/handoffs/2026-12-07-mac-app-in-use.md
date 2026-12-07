@@ -41,6 +41,13 @@ needs Spotify has since been done with the owner. This file is the current state
 - **`usage`** reports agent cost per window and model. Each agent reply shows its own cost.
 - **Audio output.** spotifyd keeps the output device it started with, so the app restarts it
   when the Mac's default output changes, then moves playback back to it.
+- **Voice is press, not hold.** ⌃⌥V starts dictation into the bar and the transcript fills
+  the input live.
+  - Return sends it.
+  - Typing, or ⌃⌥V again, stops listening and keeps the text to edit.
+  - Esc cancels.
+  - The recognizer uses the user's language (en-NZ), falling back to en-US, on device when
+    supported.
 
 ## Verified
 - Against real Spotify:
@@ -54,16 +61,36 @@ needs Spotify has since been done with the owner. This file is the current state
   iteration names its model).
 - `cargo test` (32) and `swift test` (13) pass; clippy is clean.
 - The owner uses the bar daily and reports it working.
+- Voice works end to end for the owner (2026-12-07), after they turned on Dictation.
 
 ## Not verified by an agent (no synthetic typing; see below)
 - Keyboard handling in the live bar: the slider and list editors, Tab for error details.
   Only snapshot renders (`HUM_SNAPSHOT=dir`) and unit tests check them.
 - Restarting the player on an output change: the code path is written, but the trigger was
   never exercised (switching outputs would interrupt the owner's audio).
-- Voice (the microphone and speech prompts need approving by hand).
 - The claude-cli backend under launchd.
 
+## Voice: what went wrong, for next time
+- **Crash on the voice key.** `MainActor.assumeIsolated` inside the Carbon hotkey callback
+  crashed in the executor check, probably while the permission prompts were up. Hotkey
+  events now go through `DispatchQueue.main.async`. Don't put `assumeIsolated` back there.
+- **Background callbacks.** The audio tap and the recognizer call back on their own threads.
+  They're built in `nonisolated` static functions so the closures carry no main-actor
+  isolation.
+- **"Nothing comes through."** The cause was `kLSRErrorDomain 201: Siri and Dictation are
+  disabled`. Apple's recognizer refuses every app unless Dictation is on in System Settings →
+  Keyboard, and nothing in hum can change that.
+  - The bar now shows "Dictation is off" for it, with the full error behind Tab.
+  - Every voice step is logged as `voice:` lines in `~/Library/Logs/hum-app.log`:
+    authorization, recognizer locale, input format, buffer count and peak after one second,
+    and errors. Read those first.
+- **AirPods microphone.** The input was 16 kHz mono. Using the AirPods mic switches them to
+  call mode, so music sounds worse while listening. hum uses the system's default input; the
+  owner can pick the MacBook microphone in Control Centre.
+
 ## Rules learned the hard way
+- **Crash reports** are in `~/Library/Logs/DiagnosticReports/Hum-*.ips`. They're JSON after
+  the first line; read the faulting thread's frames.
 - **Never send synthetic text keystrokes.** Early tests typed into the owner's terminal. A
   synthetic ⌃⌥M is the most that's acceptable, and only when asked.
 - **Screen capture:** works only if the owner has granted Screen Recording to the terminal.
