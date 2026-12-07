@@ -44,6 +44,8 @@ pub struct Core {
     /// Set when headphones left or playback was handed off: automatic resumes (the Mac app's
     /// unrecorded `play`) are refused until the user issues any recorded command.
     pub speakers_locked: std::sync::atomic::AtomicBool,
+    /// Player state pushed to front ends (`subscribe`).
+    pub hub: crate::player::Hub,
     /// Destructive kinds the last agent run was refused: a "yes" next permits these.
     consent: Mutex<Vec<crate::permit::Kind>>,
     /// Bumped by every list play: a background append stops when a newer list replaces its own.
@@ -82,6 +84,7 @@ impl Core {
             list_gen: Default::default(),
             consent: Mutex::new(Vec::new()),
             speakers_locked: Default::default(),
+            hub: Default::default(),
             volume: Mutex::new(None),
             history: History::default(),
             usage: usage::Log::default(),

@@ -60,6 +60,7 @@ pub async fn serve(core: Arc<Core>) -> Result<()> {
         });
     }
 
+    tokio::spawn(crate::player::run(core.clone()));
     loop {
         let stream = match listener.accept().await {
             Ok((s, _)) => s,
@@ -89,6 +90,8 @@ async fn connection(core: Arc<Core>, stream: UnixStream) -> Result<()> {
             }
         }
     });
+    // Tells this connection's subscriptions that it closed.
+    let (closed_tx, closed_rx) = tokio::sync::watch::channel(false);
     let mut lines = BufReader::new(r).lines();
     while let Some(line) = lines.next_line().await? {
         if line.trim().is_empty() {
@@ -101,6 +104,10 @@ async fn connection(core: Arc<Core>, stream: UnixStream) -> Result<()> {
                 continue;
             }
         };
+        if req["method"] == "subscribe" {
+            tokio::spawn(subscription(core.clone(), tx.clone(), req["id"].clone(), closed_rx.clone()));
+            continue;
+        }
         let core = core.clone();
         let tx = tx.clone();
         tokio::spawn(async move {
@@ -132,9 +139,28 @@ async fn connection(core: Arc<Core>, stream: UnixStream) -> Result<()> {
             let _ = tx.send(reply);
         });
     }
+    let _ = closed_tx.send(true);
     drop(tx);
     let _ = writer.await;
     Ok(())
+}
+
+/// `subscribe`: a `state` event now (once there is one) and on every change, until the
+/// connection closes. The request never completes.
+async fn subscription(core: Arc<Core>, tx: mpsc::UnboundedSender<Value>, id: Value, mut closed: tokio::sync::watch::Receiver<bool>) {
+    let mut sub = core.hub.subscribe();
+    loop {
+        let snap = sub.rx.borrow_and_update().clone();
+        if core.hub.ready.load(std::sync::atomic::Ordering::Relaxed)
+            && tx.send(json!({"id": id, "event": crate::player::event(&snap)})).is_err()
+        {
+            return;
+        }
+        tokio::select! {
+            r = sub.rx.changed() => if r.is_err() { return },
+            _ = closed.changed() => return,
+        }
+    }
 }
 
 /// True when this request is an automatic resume to refuse. A recorded request unlocks.
@@ -150,8 +176,22 @@ fn speakers_guard(core: &Core, method: &str, input: &str, recorded: bool) -> Res
 
 /// Every protocol method. Also used by the CLI without a daemon.
 pub async fn dispatch(core: &Core, method: &str, params: &Value, events: &(dyn Fn(Value) + Send + Sync)) -> Result<Value> {
+    let result = dispatch_inner(core, method, params, events).await;
+    // Anything that may have changed the player: subscribers hear about it soon.
+    if matches!(method, "run" | "ask" | "headphones_left" | "handoff" | "come_back") {
+        core.hub.poke();
+    }
+    result
+}
+
+async fn dispatch_inner(core: &Core, method: &str, params: &Value, events: &(dyn Fn(Value) + Send + Sync)) -> Result<Value> {
     let input = || params["input"].as_str().unwrap_or("").to_string();
     Ok(match method {
+        "focus" => {
+            core.hub.focus(params["open"] == true);
+            json!({"focus": params["open"] == true})
+        }
+        "subscribe" => bail!("subscribe needs the daemon"),
         "ping" => json!({
             "version": env!("CARGO_PKG_VERSION"),
             "spotify_requests": core.sp.requests.load(std::sync::atomic::Ordering::Relaxed),

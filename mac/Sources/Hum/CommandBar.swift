@@ -452,7 +452,6 @@ final class CommandBar: NSObject, NSWindowDelegate {
     let model: BarModel
     private var panel: NSPanel!
     private var hosting: NSHostingView<BarView>!
-    private var poll: Timer?
     private var anchorTop: CGFloat = 0
     static let width: CGFloat = 700
 
@@ -489,17 +488,13 @@ final class CommandBar: NSObject, NSWindowDelegate {
         panel.makeKeyAndOrderFront(nil)
         if let field = hosting.firstDescendant(of: NSTextField.self) { panel.makeFirstResponder(field) }
         debugLog("bar show: key \(panel.isKeyWindow)")
-        refreshStatus()
-        poll?.invalidate()
-        poll = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.refreshStatus() }
-        }
+        // The daemon reads every 2 s while a bar is open and pushes what changed.
+        model.client.send("focus", ["open": true], onEvent: nil) { _ in }
     }
 
     func hide() {
         if panel.isVisible { debugLog("bar hide: key \(panel.isKeyWindow) front \(NSWorkspace.shared.frontmostApplication?.localizedName ?? "-")") }
-        poll?.invalidate()
-        poll = nil
+        if panel.isVisible { model.client.send("focus", ["open": false], onEvent: nil) { _ in } }
         panel.setIsVisible(false)
         if model.listening { model.stopListening?() }
         model.listening = false
@@ -521,17 +516,6 @@ final class CommandBar: NSObject, NSWindowDelegate {
         let top = panel.isVisible ? panel.frame.maxY : anchorTop
         debugLog("bar height \(Int(h))")
         panel.setFrame(NSRect(x: panel.frame.minX, y: top - h, width: Self.width, height: h), display: true)
-    }
-
-    func refreshStatus() {
-        model.client.send("status", nil, onEvent: nil) { result in
-            DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
-                let any = try? result.get()
-                self.model.state = any.flatMap { $0 is NSNull ? nil : try? Decode.value($0, as: PlayerState.self) }
-                self.model.stateAt = Date()
-            }
-        }
     }
 
     /// Dictation ended while another app had focus (the bar stays up during dictation, for the

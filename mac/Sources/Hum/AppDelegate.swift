@@ -15,7 +15,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem!
     private var theme: ThemeFollower?
     private var subs: Set<AnyCancellable> = []
-    private var statusTimer: Timer?
+    /// The live `subscribe` request (the daemon pushes player state on it).
+    private var subscribed = false
     private var configTimer: Timer?
     private var configStamp: Date?
     private var playing = false
@@ -34,7 +35,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.bar.hide()
             // Empty: take down a working toast left by a run that went to the background.
             if message.isEmpty { self.toast.dismiss() } else { self.toast.show(message, failed ? .error : .info, seconds: 1.6) }
-            self.refreshStatus()
         }
         bar.model.background = { [weak self] text, style, seconds in
             self?.toast.show(text, style, seconds: seconds)
@@ -86,9 +86,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }.store(in: &subs)
 
         connect()
-        statusTimer = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { _ in
-            MainActor.assumeIsolated { (NSApp.delegate as? AppDelegate)?.refreshStatus() }
-        }
         configStamp = Self.configStamp()
         configTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { _ in
             MainActor.assumeIsolated { (NSApp.delegate as? AppDelegate)?.checkConfig() }
@@ -118,7 +115,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         client.send("ping", nil, onEvent: nil) { result in
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
-                if case .success = result { self.refreshStatus(); return }
+                if case .success = result { self.subscribe(); return }
                 if attempt == 0 { DispatchQueue.global(qos: .userInitiated).async { Self.startDaemon() } }
                 if attempt < 20 {
                     DispatchQueue.main.asyncAfter(deadline: .now() + (attempt < 5 ? 0.3 : 3)) {
@@ -184,7 +181,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 case .failure(let error):
                     self.toast.show("\(error)", .error, seconds: 3)
                 }
-                self.refreshStatus()
             }
         }
     }
@@ -312,19 +308,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: - Menu bar
 
-    private func refreshStatus() {
-        client.send("status", nil, onEvent: nil) { result in
-            DispatchQueue.main.async { [weak self] in
+    /// One `subscribe` for the app's life: the daemon pushes player state when it changes
+    /// (no polling here). Re-subscribes after the connection drops.
+    private func subscribe() {
+        guard !subscribed else { return }
+        subscribed = true
+        client.send("subscribe", nil, onEvent: { [weak self] event in
+            guard event["type"] as? String == "state" else { return }
+            let raw = event["state"]
+            let st = raw.flatMap { $0 is NSNull ? nil : try? Decode.value($0, as: PlayerState.self) }
+            MainActor.assumeIsolated { self?.apply(st) }
+        }) { [weak self] _ in
+            // Only ends when the connection does.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
                 guard let self else { return }
-                let any = try? result.get()
-                let st = any.flatMap { $0 is NSNull ? nil : try? Decode.value($0, as: PlayerState.self) }
-                // The bar opens on this, instead of on whatever it saw last time.
-                self.bar.model.state = st
-                self.bar.model.stateAt = Date()
-                let now = st?.is_playing ?? false
-                if now != self.playing { self.playing = now; self.updateIcon() }
+                self.subscribed = false
+                self.connect()
             }
         }
+    }
+
+    private func apply(_ st: PlayerState?) {
+        // The bar opens on this, instead of on whatever it saw last time.
+        bar.model.state = st
+        bar.model.stateAt = Date()
+        let now = st?.is_playing ?? false
+        if now != playing { playing = now; updateIcon() }
     }
 
     private func updateIcon() {

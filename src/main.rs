@@ -11,6 +11,7 @@ mod keys;
 mod mcp;
 mod paths;
 mod permit;
+mod player;
 mod skills;
 mod spotify;
 mod tools;

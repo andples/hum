@@ -57,6 +57,8 @@ an error.
 | `reset` | — | `{"reset": true}`. Forgets the agent conversation |
 | `skills` | — | `[Skill]` |
 | `history` | `{"limit": n}` (optional, default 50) | `[HistoryEntry]`, newest first |
+| `subscribe` | — | never completes; `state` events (below) until the connection closes |
+| `focus` | `{"open": bool}` | `{"focus": bool}`. A bar opened or closed: read every 2 s while open |
 | `headphones_left` | — | `{"hum_active": bool, "was_playing": bool}`. Pauses hum's player if it was playing and locks the speakers |
 | `handoff` | `{"reason": "headphones"\|"lock"\|"sleep", "was_playing": bool}` | `{"action": "moved"\|"paused"\|"none", "message": str}` |
 | `come_back` | — | `{"action": "moved"\|"none", "message": str}` |
@@ -151,6 +153,27 @@ the raw typed text works too, and the agent handles it.
 There is no push channel yet. Poll `status` while the UI is visible, roughly every 1–3 s.
 The daemon reuses a state it read in the last 1.5 s, except within 3 s of a player command
 (state is read fresh then, since Spotify reports changes late). `devices` is always fresh.
+
+## Pushed player state
+
+`subscribe` streams the player state, so front ends don't poll:
+
+```json
+{"id": 7, "event": {"type": "state", "state": State}}
+```
+
+`state` is the same `State` as `status` (or `null` when nothing is active), with `progress_s`
+brought up to the moment it's sent; extrapolate from there while `is_playing`. The first event
+comes once the daemon has read the player (well under a second), then one per change: track,
+play/pause, device, volume, shuffle, repeat, or a seek. The request never completes; the
+stream ends when the connection closes. Use a connection for it that you keep open.
+
+The daemon polls only while something is subscribed: every 2 s while a bar is open (`focus`
+`{"open": true}`, cleared by `{"open": false}` or after 5 minutes), otherwise every 15 s while
+playing (just after the track should end, if sooner) and every 60 s while paused. A command
+through the daemon makes it read again about 0.6 s later and once more 2.5 s after that, so
+changes made with hum arrive in about a second. Changes made on another device can be one
+interval late.
 
 ## Walking away
 
