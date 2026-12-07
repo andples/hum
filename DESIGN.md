@@ -56,6 +56,11 @@ Working name. Rename freely.
    conversation for a few minutes, so follow-ups like "now add the deluxe tracks too"
    work.
 
+**Follow-ups.** While a conversation is live (`agent.memory_minutes`), `play`, `queue` and
+`like` with an argument made only of reference words (`it`, `the third one`, `number 3`,
+`that again`) go to the agent, so they mean its last list. `play them changes` is still a
+search: it has a word that isn't a reference. `commands::is_reference`.
+
 Free text such as `play my top song of last year` is not a fixed command, because
 `play <text>` only accepts a URI. It goes to the agent.
 

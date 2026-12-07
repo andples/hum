@@ -423,6 +423,32 @@ pub async fn play_uri(core: &Core, uri: &str) -> Result<String> {
     }
 }
 
+// ---- follow-ups ----
+
+const ORDINALS: &[&str] = &[
+    "first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth", "last",
+];
+/// Words a reference to an earlier reply can be made of. An argument made only of these
+/// ("it", "the third one", "number 3", "that again", "the other one") points back; one with any
+/// other word ("them changes") is a title.
+const REFERENCE_WORDS: &[&str] = &[
+    "it", "that", "those", "them", "these", "this", "the", "other", "one", "ones", "same", "again", "instead",
+    "song", "songs", "track", "tracks", "album", "albums", "number", "no", "on", "list", "from", "of", "please",
+];
+
+/// `play <q>` / `queue <q>` / `like <q>` refers back to the agent's last reply.
+pub fn is_reference(q: &str) -> bool {
+    let words: Vec<String> = q.split_whitespace().map(|w| w.to_lowercase().trim_matches(|c: char| ",.!?".contains(c)).to_string()).collect();
+    let ordinal = |w: &str| {
+        ORDINALS.contains(&w)
+            || w.strip_prefix('#').is_some_and(|n| n.parse::<u32>().is_ok())
+            || w.parse::<u32>().is_ok_and(|n| n <= 50)
+            || ["st", "nd", "rd", "th"].iter().any(|s| w.strip_suffix(s).is_some_and(|n| n.parse::<u32>().is_ok()))
+    };
+    let pointer = |w: &str| ordinal(w) || ["it", "that", "those", "them", "these", "other", "same", "again", "instead"].contains(&w);
+    !words.is_empty() && words.iter().all(|w| ordinal(w) || REFERENCE_WORDS.contains(&w.as_str())) && words.iter().any(|w| pointer(w))
+}
+
 // ---- matching ----
 
 /// Lower case, punctuation dropped: `DAMN.` → `damn`, `m.A.A.d` → `maad`.
@@ -993,6 +1019,16 @@ mod tests {
         assert_eq!(uri("pursuit cudi", true).as_deref(), Some("track t1"));
         assert_eq!(uri("gym", false).as_deref(), Some("playlist p1"));
         assert_eq!(uri("my top song of last year", false), None);
+    }
+
+    #[test]
+    fn references() {
+        for q in ["it", "the third one", "number 3", "#3", "3rd", "that again", "the other one", "those", "them instead", "the last one", "track 7 from that list"] {
+            assert!(is_reference(q), "{q}");
+        }
+        for q in ["them changes", "the third man", "humble", "one", "this is america", "kid cudi", "", "the song"] {
+            assert!(!is_reference(q), "{q}");
+        }
     }
 
     #[test]

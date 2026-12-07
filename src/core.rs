@@ -267,6 +267,13 @@ impl Core {
         if slashed && parsed.is_none() {
             bail!("no skill or command /{input}");
         }
+        // Right after an agent reply, "play the third one" means its list, not an album.
+        if let Some(Cmd::PlaySearch(q) | Cmd::QueueSearch(q) | Cmd::LikeSearch(q)) = &parsed
+            && commands::is_reference(q)
+            && self.convo_live().await
+        {
+            return to_agent(input.clone()).await;
+        }
         match parsed {
             Some(Cmd::Ask(q)) if q.is_empty() => bail!("ask what?"),
             Some(Cmd::Ask(q)) => to_agent(q).await,
@@ -397,6 +404,15 @@ impl Core {
                     .collect()
             }
         })
+    }
+
+    /// An agent conversation is running or ended within `agent.memory_minutes`.
+    pub async fn convo_live(&self) -> bool {
+        let memory = Duration::from_secs(self.cfg.read().await.agent.memory_minutes * 60);
+        match self.convo.try_lock() {
+            Ok(c) => c.last.is_some_and(|t| t.elapsed() <= memory) && !c.messages.is_empty(),
+            Err(_) => true, // a run is in progress
+        }
     }
 
     /// Sends text to the agent, keeping a short follow-up memory.
