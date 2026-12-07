@@ -20,11 +20,16 @@ pub struct Spotify {
     /// them. Every player command clears both.
     state_cache: std::sync::Mutex<Option<(std::time::Instant, Option<Value>)>>,
     devices_cache: std::sync::Mutex<Option<(std::time::Instant, Vec<Value>)>>,
+    /// Spotify reports a change a second or two late: no caching until then, so `next` then
+    /// `like` never reuses the old track.
+    settle_until: std::sync::Mutex<Option<std::time::Instant>>,
 }
 
 /// How long a fetched player state is reused.
 const STATE_TTL: Duration = Duration::from_millis(1500);
 const DEVICES_TTL: Duration = Duration::from_secs(3);
+/// After a player command, state is read fresh for this long.
+const SETTLE: Duration = Duration::from_secs(3);
 
 #[derive(Debug)]
 pub struct ApiError {
@@ -68,6 +73,7 @@ impl Spotify {
             preferred_device: std::sync::RwLock::new(preferred_device),
             state_cache: std::sync::Mutex::new(None),
             devices_cache: std::sync::Mutex::new(None),
+            settle_until: std::sync::Mutex::new(None),
         }
     }
 
@@ -75,6 +81,7 @@ impl Spotify {
     pub fn player_changed(&self) {
         *self.state_cache.lock().unwrap() = None;
         *self.devices_cache.lock().unwrap() = None;
+        *self.settle_until.lock().unwrap() = Some(std::time::Instant::now() + SETTLE);
     }
 
     /// One request. Retries once on 401 (refresh), once on 429 (Retry-After ≤ 10 s) and once on 5xx
@@ -223,13 +230,17 @@ impl Spotify {
 
     /// Player state, reused for `STATE_TTL`.
     pub async fn state(&self) -> Result<Option<Value>> {
-        if let Some((at, v)) = self.state_cache.lock().unwrap().clone()
+        let settling = self.settle_until.lock().unwrap().is_some_and(|t| std::time::Instant::now() < t);
+        if !settling
+            && let Some((at, v)) = self.state_cache.lock().unwrap().clone()
             && at.elapsed() < STATE_TTL
         {
             return Ok(v);
         }
         let v = self.req(Method::GET, "/me/player", &[("additional_types", "track,episode".into())], None).await?;
-        *self.state_cache.lock().unwrap() = Some((std::time::Instant::now(), v.clone()));
+        if !settling {
+            *self.state_cache.lock().unwrap() = Some((std::time::Instant::now(), v.clone()));
+        }
         Ok(v)
     }
 

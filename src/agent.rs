@@ -245,7 +245,7 @@ pub async fn run_api(core: &Core, key: &str, messages: &mut Vec<Value>, input: &
     bail!("gave up after {MAX_STEPS} steps")
 }
 
-/// One model call, retried up to three times on 429, 5xx and 529 (overloaded), and on network
+/// One model call, retried up to three times on 429, 5xx and 529 (overloaded), and on connection
 /// errors. The body is read as text first, so a non-JSON error still says what happened.
 async fn send_with_retry(http: &reqwest::Client, base: &str, key: &str, betas: &[&str], body: &Value) -> Result<(reqwest::StatusCode, Value)> {
     let mut wait = Duration::from_millis(800);
@@ -261,7 +261,8 @@ async fn send_with_retry(http: &reqwest::Client, base: &str, key: &str, betas: &
         let last = attempt == 3;
         let resp = match req.send().await {
             Ok(r) => r,
-            Err(e) if !last && (e.is_connect() || e.is_timeout()) => {
+            // Not timeouts: each can take 300 s, and the conversation lock is held meanwhile.
+            Err(e) if !last && e.is_connect() => {
                 tokio::time::sleep(wait).await;
                 wait *= 2;
                 continue;

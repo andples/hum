@@ -25,9 +25,11 @@ Working name. Rename freely.
   spotify_player because hum only needs a backend, not a TUI.
   - **No track lists.** spotifyd 0.4.2 (librespot 0.8.0, the newest) refuses every play
     request given as `uris`, even one track: 403 "Restriction violated". Contexts (album,
-    playlist) and shuffle work. `Core::play_tracks` falls back on that error: one track plays
-    in its album from that track; more go into hum's private playlist "hum" (id in
-    `<state>/list-playlist`), the first 100 before playback starts and the rest after.
+    playlist) and shuffle work. One track always plays in its album from that track
+    (`Core::play_track`, on every device, as Spotify's apps do; the album and then autoplay
+    follow). A list is tried as `uris` until the first refusal, then goes into hum's private
+    playlist "hum" (id in `<state>/list-playlist`): the first 100 before playback starts, the
+    rest appended in the background.
     Switching to bare librespot wouldn't help; the fix would be in librespot-connect.
   - **Autoplay on** (`autoplay = true`): when a context ends, similar songs follow, as in
     Spotify's own apps. Music stops only when paused.

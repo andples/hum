@@ -126,10 +126,14 @@ impl Core {
             Some(a) => Some(a.to_string()),
             None => self.sp.track(uri).await?["album"]["uri"].as_str().map(str::to_string),
         };
-        match album {
-            Some(a) => self.sp.play(Some(&a), None, Some(json!({"uri": uri}))).await,
-            None => self.play_tracks(vec![uri.to_string()], None).await,
+        if let Some(a) = album {
+            match self.sp.play(Some(&a), None, Some(json!({"uri": uri}))).await {
+                // A player that refuses the album (or the offset) still gets the track.
+                Err(e) if spotify::is_restricted(&e) || e.to_string().contains("400") => {}
+                other => return other,
+            }
         }
+        self.play_tracks(vec![uri.to_string()], None).await
     }
 
     /// Plays tracks as a list. A player that refuses lists (spotifyd) gets hum's own playlist

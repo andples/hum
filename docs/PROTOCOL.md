@@ -37,6 +37,8 @@ an error.
   full text as `detail`.
 - Keep one connection open for the app's lifetime and reconnect if it drops, e.g. after a
   daemon restart.
+- Every request gets exactly one reply, even if the daemon fails internally on it (then an
+  error reply).
 
 ## Methods
 
@@ -144,6 +146,8 @@ the raw typed text works too, and the agent handles it.
 ```
 
 There is no push channel yet. Poll `status` while the UI is visible, roughly every 1–3 s.
+The daemon reuses a state it read in the last 1.5 s, except within 3 s of a player command
+(state is read fresh then, since Spotify reports changes late). `devices` is always fresh.
 
 ## Skills
 
