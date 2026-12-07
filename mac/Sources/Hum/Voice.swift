@@ -20,7 +20,9 @@ final class Voice {
     /// Listening ended on its own: the recogniser finished, or failed (with the error).
     var onEnded: ((Error?) -> Void)?
 
-    private let engine = AVAudioEngine()
+    /// One engine per dictation, released when it ends: an engine whose input node has been
+    /// touched keeps the input device open (the mic indicator, AirPods in call mode).
+    private var engine: AVAudioEngine?
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var task: SFSpeechRecognitionTask?
     private let meter = Meter()
@@ -61,10 +63,13 @@ final class Voice {
         if recognizer.supportsOnDeviceRecognition { req.requiresOnDeviceRecognition = true }
         req.addsPunctuation = false
         request = req
+        let engine = AVAudioEngine()
+        self.engine = engine
         let format = engine.inputNode.outputFormat(forBus: 0)
         debugLog("voice: input \(format.sampleRate) Hz, \(format.channelCount) ch")
         guard format.sampleRate > 0, format.channelCount > 0 else {
             request = nil
+            self.engine = nil
             throw Failure.unavailable("No microphone input")
         }
         meter.reset()
@@ -75,6 +80,7 @@ final class Voice {
         } catch {
             engine.inputNode.removeTap(onBus: 0)
             request = nil
+            self.engine = nil
             throw Failure.unavailable("Audio engine: \(error.localizedDescription)")
         }
         task = Self.recognize(recognizer, req) { [weak self] partial, ended, error in
@@ -102,13 +108,17 @@ final class Voice {
     }
 
     func cancel() {
-        guard isListening || engine.isRunning else { return }
+        guard isListening || engine != nil else { return }
         teardown()
     }
 
     private func teardown() {
-        if engine.isRunning { engine.stop() }
-        engine.inputNode.removeTap(onBus: 0)
+        if let engine {
+            if engine.isRunning { engine.stop() }
+            engine.inputNode.removeTap(onBus: 0)
+            engine.reset()
+        }
+        engine = nil
         request?.endAudio()
         task?.cancel()
         task = nil
