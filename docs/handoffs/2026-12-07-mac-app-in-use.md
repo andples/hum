@@ -88,6 +88,29 @@ needs Spotify has since been done with the owner. This file is the current state
   call mode, so music sounds worse while listening. hum uses the system's default input; the
   owner can pick the MacBook microphone in Control Centre.
 
+## Later on 2026-12-07
+- **Esc doesn't stop a run.** The daemon never cancelled it; the bar now sends progress and
+  the result to the toast when it closes, and reopening shows the run. Not exercised live by an
+  agent (no synthetic typing): ask the owner.
+- **"Mic in use" wasn't hum.** CoreAudio's process list (`kAudioHardwarePropertyProcessObjectList`,
+  `kAudioProcessPropertyIsRunningInput`) showed System Settings' Sound pane capturing (its input
+  meter). Voice now makes a fresh `AVAudioEngine` per dictation anyway. Use that check first if
+  it comes back.
+- **⌃⌥←/→ clashed with Sol's window snapping.** Sol's window shortcuts are blanked in
+  `~/.config/sol/config.json`, now the `sol` package in the dotfiles (copied, not linked: Sol
+  writes the file atomically).
+- **spotifyd refuses track lists** (403 "Restriction violated", any `uris`, even one). See
+  DESIGN.md: `Core::play_tracks` falls back to the album or hum's private "hum" playlist.
+  spotifyd 0.4.2 already embeds librespot 0.8.0; switching to bare librespot wouldn't help.
+  The owner is open to forking if spotifyd keeps causing trouble.
+- **Autoplay is on** in spotifyd's config: verified, an album's end went on to similar songs.
+- **Liked Songs:** the `play liked [shuffle]` skill calls `play_liked`. About 0.08¢ and 11k
+  tokens a run (the agent alone used 156k–610k before). Music starts about 7 s after the
+  request; most of it is the agent (2–3 s) and reading 1000 tracks. A cached liked list
+  would make it faster.
+- **Skills reach free text:** the system prompt lists them and the agent calls `skill(name)`.
+  The claude-cli backend doesn't get the list.
+
 ## Rules learned the hard way
 - **Crash reports** are in `~/Library/Logs/DiagnosticReports/Hum-*.ips`. They're JSON after
   the first line; read the faulting thread's frames.
