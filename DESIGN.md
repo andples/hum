@@ -93,7 +93,8 @@ src/
 
 - **M1 (this repo, done):** Rust core: CLI, daemon, protocol, fixed commands, completion,
   agent (both backends), MCP, hotkey config, Hyprland export.
-- **M2 (built, `mac/`):** Mac menu-bar app: hotkeys, command bar, voice, utheme theming.
-  Playback not yet checked against real Spotify.
+- **M2 (done, `mac/`):** Mac menu-bar app: hotkeys, a Sol-style command bar with history,
+  skills, param editors and usage, voice, utheme theming. In daily use against real Spotify
+  (see the newest handoff).
 - **M3:** Linux front end, using the Mac app as the baseline.
 - Later ideas, not commitments: now-playing push events, lyrics, Homebrew/AUR packaging.

@@ -1,0 +1,81 @@
+# Handoff: the Mac app is in daily use (2026-12-07)
+
+Follows `2026-12-06-mac-app-built.md`. Everything in that file's "Not verified" list that
+needs Spotify has since been done with the owner. This file is the current state.
+
+## Running on the owner's Mac
+- `com.andples.hum` (daemon) and `com.andples.hum.spotifyd` (player, device `hum`) are
+  launchd agents that start at login (`RunAtLoad`, `KeepAlive`).
+- `/Applications/Hum.app` is built and installed by `mac/build.sh --install`, signed with the
+  owner's Apple Development identity. Launch at login is a toggle in its Settings.
+- `~/.cargo/bin/hum` is installed by `cargo install --path .`. After a Rust change, also run
+  `launchctl kickstart -k gui/$(id -u)/com.andples.hum`.
+- Config: `~/.config/hum/config.toml`. Skills: `~/.config/hum/skills/` (copies of
+  `contrib/skills/`). State: `~/.local/state/hum/` (tokens, `history.jsonl`, `usage.jsonl`).
+- The API key is in the keychain item `anthropic-api-key`, read by `agent.api_key_cmd`.
+  Don't read it, even to check its length; the permission classifier refused that before.
+
+## Decisions since the last handoff (with the owner)
+- **Command bar on ⌃⌥M.** ⌃⌥P belongs to upomo.
+- **The bar copies Sol** (`~/code/personal-programming/sol`, the owner's fork):
+  - **Panel** (`macos/sol-macOS/views/Panel.swift`): titled, non-activating, AppKit's default
+    show/hide animation.
+  - **Placement** (`managers/PanelManager.swift`): 700 wide, centred, top edge 30% of the
+    visible height above the middle, on the screen of the front window.
+  - **Look:** a bare input with no icon, a selection pill in the accent colour, and a footer of
+    action labels with keycaps.
+  - **Colours** still come from utheme.
+- **Skills by plain name.** `play_album.md` is typed as `play album`. A skill wins over a
+  fixed command with the same first words. A leading `/` is still accepted.
+- **Agent:**
+  - `claude-haiku-5-5` at effort `low`, with Anthropic's advisor tool backed by
+    `claude-opus-5-5`. The system prompt says when to consult it.
+  - The owner chose this after seeing Opus cost about 2–3¢ per simple request.
+  - The advisor's `max_tokens` must be at least 1024; a lower value fails every request.
+- **`play <name>` / `queue <name>` don't use the agent.** They take Spotify's clear top match
+  (`commands::best_match`). Only unclear text goes to the agent.
+- **Errors** show a short label (`src/errors.rs`); the full text is behind Tab in the bar.
+- **Params like Claude Code:** Return on `vol`/`seek` opens a slider (arrow acceleration,
+  typed values). `shuffle`/`repeat`/`device` open a list. The daemon describes each one as
+  `param` on the completion.
+- **`usage`** reports agent cost per window and model. Each agent reply shows its own cost.
+- **Audio output.** spotifyd keeps the output device it started with, so the app restarts it
+  when the Mac's default output changes, then moves playback back to it.
+
+## Verified
+- Against real Spotify:
+  - login, search completions, playlists with counts;
+  - like/unlike, add to / remove from a playlist;
+  - waking the device, volume, next;
+  - a 90-track discography playlist made by the agent.
+- Skills run end to end (`play album damn shuffle`, `about this`, `my taste`). The advisor is
+  consulted on `my taste` and not on `about this`.
+- Usage pricing reads `usage.iterations` and prices each by its model (the advisor's
+  iteration names its model).
+- `cargo test` (32) and `swift test` (13) pass; clippy is clean.
+- The owner uses the bar daily and reports it working.
+
+## Not verified by an agent (no synthetic typing; see below)
+- Keyboard handling in the live bar: the slider and list editors, Tab for error details.
+  Only snapshot renders (`HUM_SNAPSHOT=dir`) and unit tests check them.
+- Restarting the player on an output change: the code path is written, but the trigger was
+  never exercised (switching outputs would interrupt the owner's audio).
+- Voice (the microphone and speech prompts need approving by hand).
+- The claude-cli backend under launchd.
+
+## Rules learned the hard way
+- **Never send synthetic text keystrokes.** Early tests typed into the owner's terminal. A
+  synthetic ⌃⌥M is the most that's acceptable, and only when asked.
+- **Screen capture:** works only if the owner has granted Screen Recording to the terminal.
+- **The owner prefers labels and numbers, no explanatory micro-copy,** and the look of their
+  other apps (Sol, Leap, Peek, Dockless).
+
+## Open
+- Whether `config.toml`, the skills and the LaunchAgents move into the owner's dotfiles as a
+  `hum` package. Ask first.
+- An AeroSpace floating rule for `hum` is in `~/dotfiles/aerospace/.config/aerospace/aerospace.toml`,
+  uncommitted. That repo has other sessions' uncommitted work.
+- A one-hour prompt cache would make sporadic agent use cheaper. It's not done; the owner
+  hasn't decided.
+- The bar's height follows its content; Sol's is fixed. The owner hasn't asked for fixed.
+- M3: the Linux front end, against the same protocol.
