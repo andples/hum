@@ -106,11 +106,13 @@ pub fn parse(input: &str) -> Option<Cmd> {
     if let Some(q) = t.strip_prefix('?') {
         return Some(Cmd::Ask(q.trim().to_string()));
     }
-    let lower = t.to_lowercase();
-    let (verb, arg) = match lower.split_once(char::is_whitespace) {
-        Some((v, _)) => (v, t[v.len()..].trim()),
-        None => (lower.as_str(), ""),
+    // Split the original text: lowercasing can change byte lengths (`ẞ` → `ß`).
+    let (verb_raw, arg) = match t.split_once(char::is_whitespace) {
+        Some((v, a)) => (v, a.trim()),
+        None => (t, ""),
     };
+    let lower = verb_raw.to_lowercase();
+    let verb = lower.as_str();
     let arg_l = arg.to_lowercase();
     Some(match (verb, arg_l.as_str()) {
         ("ask", a) if !a.is_empty() => Cmd::Ask(arg.to_string()),
@@ -819,6 +821,15 @@ pub fn is_uri_arg(a: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parse_survives_case_changes_in_length() {
+        // Lowercasing changes these strings' byte lengths; slicing by the lowercase verb panicked.
+        for input in ["ẞ x", "K é", "İ play", "PLAY Humble"] {
+            let _ = parse(input);
+        }
+        assert!(matches!(parse("PLAY Humble"), Some(Cmd::PlaySearch(q)) if q == "Humble"));
+    }
     use std::collections::BTreeMap;
 
     #[test]

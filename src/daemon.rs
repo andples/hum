@@ -51,7 +51,15 @@ pub async fn serve(core: Arc<Core>) -> Result<()> {
     }
 
     loop {
-        let (stream, _) = listener.accept().await?;
+        let stream = match listener.accept().await {
+            Ok((s, _)) => s,
+            Err(e) => {
+                // EMFILE and the like pass; don't let them end the daemon.
+                eprintln!("accept: {e}");
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                continue;
+            }
+        };
         let core = core.clone();
         tokio::spawn(async move {
             if let Err(e) = connection(core, stream).await {
@@ -92,8 +100,13 @@ async fn connection(core: Arc<Core>, stream: UnixStream) -> Result<()> {
             let events = move |ev: Value| {
                 let _ = ev_tx.send(json!({"id": ev_id, "event": ev}));
             };
-            let method = req["method"].as_str().unwrap_or("");
-            let reply = match dispatch(&core, method, &req["params"], &events).await {
+            // Its own task, so a panic becomes an error reply instead of a request left hanging.
+            let task = tokio::spawn(async move {
+                let method = req["method"].as_str().unwrap_or("");
+                dispatch(&core, method, &req["params"], &events).await
+            });
+            let result = task.await.unwrap_or_else(|e| Err(anyhow::anyhow!("hum crashed on this request: {e}")));
+            let reply = match result {
                 Ok(result) => json!({"id": id, "ok": true, "result": result}),
                 Err(e) => {
                     // `error` is a short label; `detail` the full text, when they differ.
