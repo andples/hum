@@ -1,6 +1,7 @@
 ---
 description: One song from each album, in order
 args: (artist) [playlist]
+advisor: true
 ---
 Walk through the artist's career: one standout song from each studio album, oldest first
 (usual studio-album rules: one edition per album, no live albums or compilations). Choose the

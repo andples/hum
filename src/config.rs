@@ -190,7 +190,7 @@ return_on_unlock = false
 backend = "api"
 model = "claude-haiku-5-5"
 effort = "low"
-# Consulted by the agent on harder requests (playlists, picks by taste). "" = off.
+# Consulted only by skills with `advisor: true` (my taste, dj set, tour, discography). "" = off.
 # For claude-haiku-5-5: claude-sonnet-5-5 or claude-opus-5-5.
 advisor = "claude-opus-5-5"
 # Command that prints the key. Keeps the secret out of this file.

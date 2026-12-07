@@ -138,11 +138,16 @@ These rules come from Spotify's Development Mode (Feb 2026). Write skills around
 
 ## Cost and the advisor
 
-The agent runs on `claude-haiku-5-5` and can consult `claude-opus-5-5` once per request
-(`agent.advisor`). The system prompt tells it to consult on requests that need judgment or
-many steps. A skill can push either way: "Consult the advisor before choosing" or "This is
-simple; don't consult the advisor". Each run's tokens and cost show under its reply in the
-bar, and `usage` totals them.
+The agent runs on `claude-haiku-5-5` (about 0.1¢ a request). `claude-opus-5-5` is available
+as an advisor (`agent.advisor`), but it's consulted only for skills that ask for it with
+`advisor: true` in their front matter: once, before the other tool calls. A consult costs about
+2¢, which was 83% of the bill when the agent chose for itself. `my taste`, `dj set`, `tour` and
+`discography` have it. Free text that the agent matches to such a skill gets it too (through
+the `skill` tool). Other free text never does.
+
+The advisor tool and the system prompt stay the same on every request, so turning it on per
+request doesn't break the prompt cache or the follow-up memory. Each run's tokens and cost show
+under its reply in the bar, and `usage` totals them by model.
 
 ## Naming and conflicts
 

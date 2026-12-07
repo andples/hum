@@ -389,7 +389,8 @@ pub async fn call(core: &Core, name: &str, input: &Value, permit: &crate::permit
                 .into_iter()
                 .find(|s| s.name.eq_ignore_ascii_case(name) || s.file.eq_ignore_ascii_case(name))
                 .ok_or_else(|| anyhow!("no skill “{name}”"))?;
-            Ok(json!({"name": s.name, "args": s.args, "instructions": s.body}))
+            let instructions = if s.advisor { format!("{}\n\n{}", s.body, crate::agent::ADVISOR_ASK) } else { s.body };
+            Ok(json!({"name": s.name, "args": s.args, "instructions": instructions}))
         }
         "control" => {
             let v = input["value"].as_i64();

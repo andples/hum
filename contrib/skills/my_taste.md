@@ -1,5 +1,6 @@
 ---
 description: What your listening says about you
+advisor: true
 ---
 Look at the user's top artists and top tracks in all three time ranges (top_items, 50 each)
 and their last 50 plays. Change nothing.

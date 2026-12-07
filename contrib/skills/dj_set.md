@@ -1,6 +1,7 @@
 ---
 description: A sequenced set with an energy arc
 args: (style) [length] [shape]
+advisor: true
 ---
 Build a playlist that plays like a DJ set in the given style. Aim for [length], default
 90 minutes.

@@ -86,8 +86,9 @@ Both use the same tool set. `api` runs the loop in-process. `claude-cli` runs
 
 The default model is `claude-haiku-5-5` at effort `low`, with Anthropic's advisor tool
 backed by `claude-opus-5-5` (`agent.advisor`, `api` backend only). Most requests are a search
-and a play, which Haiku handles for about a tenth of a cent; the system prompt tells it to
-consult the advisor once on requests that need judgment. Opus as the main model cost about
+and a play, which Haiku handles for about a tenth of a cent. The advisor is consulted only by
+skills marked `advisor: true` (owner's choice, 2026-12-08: it was 83% of the bill at about 2¢ a
+consult). The skill's prompt asks for it, so the tools and system prompt never change. Opus as the main model cost about
 2–3¢ per request, mostly from writing the ~4k-token tool prompt to the cache.
 
 ## Spotify constraints (Development Mode, Feb 2026 rules)

@@ -43,6 +43,10 @@ pub struct Skill {
     /// Destructive actions this skill may take without the user saying so (`allow: [remove]`).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub allow: Vec<String>,
+    /// The agent consults the advisor (a stronger model) on this skill (`advisor: true`).
+    /// Nothing else does.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub advisor: bool,
     #[serde(skip)]
     pub body: String,
 }
@@ -110,7 +114,7 @@ pub fn parse(file: &str, text: &str) -> Option<Skill> {
         return None;
     }
     let (mut description, mut args, mut body) = (String::new(), String::new(), text);
-    let (mut run, mut allow) = (String::new(), Vec::new());
+    let (mut run, mut allow, mut advisor) = (String::new(), Vec::new(), false);
     let trimmed = text.trim_start();
     if let Some(rest) = trimmed.strip_prefix("---") {
         let end = rest.find("\n---")?;
@@ -122,13 +126,14 @@ pub fn parse(file: &str, text: &str) -> Option<Skill> {
                     "args" => args = v,
                     "run" => run = v,
                     "allow" => allow = list(&v),
+                    "advisor" => advisor = v == "true",
                     _ => {}
                 }
             }
         }
         body = rest[end + 4..].trim_start_matches(['-']);
     }
-    Some(Skill { name: words(file), file: file.to_string(), description, params: params(&args), args, run, allow, body: body.trim().to_string() })
+    Some(Skill { name: words(file), file: file.to_string(), description, params: params(&args), args, run, allow, advisor, body: body.trim().to_string() })
 }
 
 /// `[remove, unlike]` or `remove, unlike` → ["remove", "unlike"].
@@ -202,6 +207,9 @@ pub fn prompt(skill: &Skill, typed: &str) -> Result<String> {
         bail!("{} needs ({})", skill.name, p.name);
     }
     let mut s = format!("The user ran the skill “{}”.\n\n{}\n", skill.name, skill.body.replace("{{input}}", typed));
+    if skill.advisor {
+        s.push_str(&format!("\n{}\n", crate::agent::ADVISOR_ASK));
+    }
     if !skill.params.is_empty() {
         s.push_str(&format!(
             "\nInputs, in order ((x) required, [x] optional): {}\nWhat the user typed after “{}”: \"{}\"\n\
@@ -273,6 +281,16 @@ mod tests {
         assert_eq!(s.run, "play_album");
         assert_eq!(s.allow, vec!["remove", "unlike"]);
         assert!(parse("x", "body").unwrap().allow.is_empty());
+    }
+
+    #[test]
+    fn advisor_only_when_asked() {
+        let on = parse("my_taste", "---\nadvisor: true\n---\nLook.").unwrap();
+        assert!(on.advisor);
+        assert!(prompt(&on, "").unwrap().contains(crate::agent::ADVISOR_ASK));
+        let off = parse("about_this", "---\ndescription: x\n---\nLook.").unwrap();
+        assert!(!off.advisor);
+        assert!(!prompt(&off, "").unwrap().contains("advisor"));
     }
 
     #[test]
