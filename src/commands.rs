@@ -34,6 +34,8 @@ pub enum Cmd {
     PlaySearch(String),
     Queue(String),
     QueueSearch(String),
+    /// `like humble`: like a named song (the `like_song` built-in).
+    LikeSearch(String),
     /// Playlist name or URI.
     Playlist(String),
     AddTo(String),
@@ -126,6 +128,7 @@ pub fn parse(input: &str) -> Option<Cmd> {
         ("prev" | "previous" | "back" | "p", "") => Cmd::Prev,
         ("like" | "save" | "heart", "") => Cmd::Like,
         ("unlike" | "unsave" | "unheart", "") => Cmd::Unlike,
+        ("like" | "heart", _) => Cmd::LikeSearch(arg.to_string()),
         ("shuffle", "") => Cmd::Shuffle(None),
         ("shuffle", "on" | "true" | "yes") => Cmd::Shuffle(Some(true)),
         ("shuffle", "off" | "false" | "no") => Cmd::Shuffle(Some(false)),
@@ -181,7 +184,7 @@ impl Outcome {
     }
 }
 
-fn track_label(t: &Value) -> String {
+pub fn track_label(t: &Value) -> String {
     let name = t["name"].as_str().unwrap_or("?");
     let artists: Vec<&str> = t["artists"].as_array().into_iter().flatten().filter_map(|a| a["name"].as_str()).collect();
     if artists.is_empty() { name.to_string() } else { format!("{name} — {}", artists.join(", ")) }
@@ -309,7 +312,7 @@ pub async fn execute(core: &Core, cmd: Cmd) -> Result<Outcome> {
             let t = sp.track(&uri).await.unwrap_or(Value::Null);
             Outcome::cmd(format!("Queued {}", if t.is_null() { uri } else { track_label(&t) }))
         }
-        Cmd::Playlist(_) | Cmd::AddTo(_) | Cmd::RemoveFrom(_) | Cmd::Device(_) | Cmd::PlaySearch(_) | Cmd::QueueSearch(_) => {
+        Cmd::Playlist(_) | Cmd::AddTo(_) | Cmd::RemoveFrom(_) | Cmd::Device(_) | Cmd::PlaySearch(_) | Cmd::QueueSearch(_) | Cmd::LikeSearch(_) => {
             bail!("unresolved argument (internal)")
         }
         Cmd::Devices => {
@@ -468,6 +471,56 @@ pub fn best_match(res: &Value, mine: &[Value], q: &str, tracks_only: bool) -> Op
         }
     }
     None
+}
+
+fn artist_names(v: &Value) -> String {
+    let a: Vec<&str> = v["artists"].as_array().into_iter().flatten().filter_map(|a| a["name"].as_str()).collect();
+    norm(&a.join(" "))
+}
+
+/// The album `play album <q>` means, from an album search, or None when it isn't clear.
+/// `q` is the album's name, optionally with its artist before or after it ("damn kendrick",
+/// "kendrick damn", "damn by kendrick lamar"). Exact names first, in Spotify's order; among
+/// them, one by the artist the user named.
+pub fn choose_album(res: &Value, q: &str) -> Option<Value> {
+    let q = norm(q);
+    if q.is_empty() {
+        return None;
+    }
+    let albums: Vec<Value> = res["albums"]["items"].as_array().into_iter().flatten().filter(|v| v.is_object()).cloned().collect();
+    let name = |v: &Value| norm(v["name"].as_str().unwrap_or(""));
+    // The words that aren't the album's name must all name its artist.
+    let by_artist = |v: &Value| {
+        let n = name(v);
+        let rest = if let Some(r) = q.strip_prefix(&n) {
+            r
+        } else if let Some(r) = q.strip_suffix(&n) {
+            r
+        } else {
+            return false;
+        };
+        let rest = rest.trim();
+        let rest = rest.strip_prefix("by ").unwrap_or(rest).trim();
+        !rest.is_empty() && all_words(&artist_names(v), rest)
+    };
+    albums
+        .iter()
+        .find(|v| by_artist(v))
+        .or_else(|| albums.iter().find(|v| name(v) == q))
+        .cloned()
+}
+
+/// The artist `play artist <q>` means: Spotify's top artist results whose name is exactly
+/// what was typed. None when it isn't clear.
+pub fn choose_artist(res: &Value, q: &str) -> Option<Value> {
+    let q = norm(q);
+    res["artists"]["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(5)
+        .find(|v| !q.is_empty() && norm(v["name"].as_str().unwrap_or("")) == q)
+        .cloned()
 }
 
 /// "HUMBLE. — Kendrick Lamar", "Kid Cudi", "DAMN. — Kendrick Lamar".
@@ -865,6 +918,8 @@ mod tests {
         assert_eq!(parse("shuffle off"), Some(Cmd::Shuffle(Some(false))));
         assert_eq!(parse("repeat one"), Some(Cmd::Repeat(Some("track"))));
         assert_eq!(parse("play spotify:album:x"), Some(Cmd::PlayUri("spotify:album:x".into())));
+        assert_eq!(parse("like"), Some(Cmd::Like));
+        assert_eq!(parse("like HUMBLE kendrick"), Some(Cmd::LikeSearch("HUMBLE kendrick".into())));
         assert_eq!(
             parse("play https://open.spotify.com/track/abc?si=1"),
             Some(Cmd::PlayUri("spotify:track:abc".into()))
@@ -938,6 +993,30 @@ mod tests {
         assert_eq!(uri("pursuit cudi", true).as_deref(), Some("track t1"));
         assert_eq!(uri("gym", false).as_deref(), Some("playlist p1"));
         assert_eq!(uri("my top song of last year", false), None);
+    }
+
+    #[test]
+    fn album_choice() {
+        let a = |name: &str, artist: &str| json!({"name": name, "uri": format!("spotify:album:{name}{artist}"), "artists": [{"name": artist}]});
+        let res = json!({"albums": {"items": [a("Humble", "SAINt JHN"), a("DAMN.", "Kendrick Lamar"), a("DAMN. COLLECTORS EDITION.", "Kendrick Lamar")]}});
+        let pick = |q: &str| choose_album(&res, q).map(|v| v["uri"].as_str().unwrap().to_string());
+        assert_eq!(pick("damn").as_deref(), Some("spotify:album:DAMN.Kendrick Lamar"));
+        assert_eq!(pick("damn kendrick").as_deref(), Some("spotify:album:DAMN.Kendrick Lamar"));
+        assert_eq!(pick("kendrick lamar damn").as_deref(), Some("spotify:album:DAMN.Kendrick Lamar"));
+        assert_eq!(pick("damn by kendrick").as_deref(), Some("spotify:album:DAMN.Kendrick Lamar"));
+        assert_eq!(pick("damn drake"), None);
+        assert_eq!(pick("the deluxe one"), None);
+        assert_eq!(pick(""), None);
+        let two = json!({"albums": {"items": [a("Greatest Hits", "Queen"), a("Greatest Hits", "2Pac")]}});
+        assert_eq!(choose_album(&two, "greatest hits 2pac").unwrap()["artists"][0]["name"], "2Pac");
+        assert_eq!(choose_album(&two, "greatest hits").unwrap()["artists"][0]["name"], "Queen");
+    }
+
+    #[test]
+    fn artist_choice() {
+        let res = json!({"artists": {"items": [{"name": "Kid Cudi", "uri": "spotify:artist:k"}, {"name": "KidCudi", "uri": "x"}]}});
+        assert_eq!(choose_artist(&res, "kid cudi").unwrap()["uri"], "spotify:artist:k");
+        assert!(choose_artist(&res, "cudi").is_none());
     }
 
     #[test]

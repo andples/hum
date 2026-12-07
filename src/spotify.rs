@@ -32,6 +32,10 @@ pub struct Spotify {
     /// Spotify reports a change a second or two late: no caching until then, so `next` then
     /// `like` never reuses the old track.
     settle_until: std::sync::Mutex<Option<std::time::Instant>>,
+    /// Requests sent since start (`ping` reports it). `HUM_DEBUG_SPOTIFY=1` logs each one with
+    /// method, path, status and milliseconds.
+    pub requests: std::sync::atomic::AtomicU64,
+    debug: bool,
 }
 
 /// How long a fetched player state is reused.
@@ -90,6 +94,8 @@ impl Spotify {
             state_cache: std::sync::Mutex::new(None),
             devices_cache: std::sync::Mutex::new(None),
             settle_until: std::sync::Mutex::new(None),
+            requests: Default::default(),
+            debug: std::env::var_os("HUM_DEBUG_SPOTIFY").is_some(),
         }
     }
 
@@ -134,8 +140,14 @@ impl Spotify {
                 None if method == Method::PUT || method == Method::POST => rb.header("content-length", "0"),
                 None => rb,
             };
+            let started = std::time::Instant::now();
+            self.requests.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let resp = rb.send().await?;
             let status = resp.status();
+            if self.debug {
+                let p = url.strip_prefix(&self.base).unwrap_or(&url);
+                eprintln!("spotify {method} {} {} {}ms", p.split('?').next().unwrap_or(p), status.as_u16(), started.elapsed().as_millis());
+            }
             if status == StatusCode::UNAUTHORIZED && !force {
                 force = true;
                 continue;

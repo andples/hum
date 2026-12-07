@@ -141,7 +141,10 @@ async fn connection(core: Arc<Core>, stream: UnixStream) -> Result<()> {
 pub async fn dispatch(core: &Core, method: &str, params: &Value, events: &(dyn Fn(Value) + Send + Sync)) -> Result<Value> {
     let input = || params["input"].as_str().unwrap_or("").to_string();
     Ok(match method {
-        "ping" => json!({"version": env!("CARGO_PKG_VERSION")}),
+        "ping" => json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "spotify_requests": core.sp.requests.load(std::sync::atomic::Ordering::Relaxed),
+        }),
         "run" | "ask" => {
             // Keep the agent's steps for the history.
             let tools = std::sync::Mutex::new(Vec::<String>::new());

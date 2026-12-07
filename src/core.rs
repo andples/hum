@@ -253,6 +253,11 @@ impl Core {
             self.ask(&q, events).await
         };
         if let Some((skill, typed)) = skills::find(&input) {
+            if !skill.run.is_empty()
+                && let Some(done) = self.run_builtin(&skill.run, typed).await?
+            {
+                return Ok(done);
+            }
             return to_agent(skills::prompt(&skill, typed)?).await;
         }
         // `/usage`, `/next`: a leading slash is allowed on fixed commands too.
@@ -288,6 +293,11 @@ impl Core {
                     None => bail!("no clear match for '{q}'"),
                 }
             }
+            Some(Cmd::LikeSearch(q)) => match self.run_builtin("like_song", &q).await? {
+                Some(done) => Ok(done),
+                None if fallback => to_agent(input.clone()).await,
+                None => bail!("no clear match for '{q}'"),
+            },
             Some(cmd) => {
                 let Some(arg) = commands::needs_resolution(&cmd) else {
                     return commands::execute(self, cmd).await;
@@ -303,6 +313,65 @@ impl Core {
             None if fallback => to_agent(input.clone()).await,
             None => bail!("unknown command: {input}"),
         }
+    }
+
+    /// A skill's `run:` built-in: no model call. None when it can't tell what was meant (the
+    /// skill then goes to the agent as usual).
+    pub async fn run_builtin(&self, name: &str, typed: &str) -> Result<Option<Outcome>> {
+        let t = skills::flags(typed);
+        let repeat_mode = if t.repeat { "context" } else { "off" };
+        Ok(Some(match name {
+            "play_liked" => {
+                let n = self.play_liked(t.shuffle).await?;
+                Outcome::cmd(format!("{} Liked Songs ({n})", if t.shuffle { "Shuffling" } else { "Playing" }))
+            }
+            "play_album" => {
+                // The device list (for takeover) loads while the search runs.
+                let (res, _) = tokio::join!(self.sp.search(&t.query, "album", 5, 0), self.sp.devices());
+                let res = res?;
+                let Some(a) = commands::choose_album(&res, &t.query) else { return Ok(None) };
+                let uri = a["uri"].as_str().unwrap_or_default();
+                self.sp.play(Some(uri), None, Some(json!({"position": 0}))).await?;
+                self.after_load(t.shuffle, Some(repeat_mode)).await?;
+                let what = if t.shuffle { " shuffled" } else if t.repeat { " on repeat" } else { "" };
+                Outcome::cmd(format!("Playing {}{what}", commands::match_label(&a)))
+            }
+            "play_artist" => {
+                let (res, _) = tokio::join!(self.sp.search(&t.query, "artist", 5, 0), self.sp.devices());
+                let res = res?;
+                let Some(a) = commands::choose_artist(&res, &t.query) else { return Ok(None) };
+                self.sp.play(a["uri"].as_str(), None, None).await?;
+                // An artist plays shuffled unless the user asked for something else.
+                self.after_load(true, None).await?;
+                Outcome::cmd(format!("Shuffling {}", a["name"].as_str().unwrap_or("?")))
+            }
+            "like_song" => {
+                if t.query.is_empty() {
+                    return commands::execute(self, Cmd::Like).await.map(Some);
+                }
+                let res = self.sp.search(&t.query, "track", 5, 0).await?;
+                let Some((v, _)) = commands::best_match(&res, &[], &t.query, true) else { return Ok(None) };
+                let uri = v["uri"].as_str().unwrap_or_default().to_string();
+                self.sp.library_save(&[uri]).await?;
+                Outcome::cmd(format!("Liked {}", commands::track_label(&v)))
+            }
+            other => bail!("unknown built-in run: {other}"),
+        }))
+    }
+
+    /// Loading a context resets shuffle on spotifyd: set shuffle (and repeat) after, retrying once.
+    async fn after_load(&self, shuffle: bool, repeat: Option<&str>) -> Result<()> {
+        let (s, r) = tokio::join!(self.sp.shuffle(shuffle), async {
+            match repeat {
+                Some(m) => self.sp.repeat(m).await,
+                None => Ok(()),
+            }
+        });
+        if s.is_err() {
+            tokio::time::sleep(Duration::from_millis(600)).await;
+            self.sp.shuffle(shuffle).await?;
+        }
+        r
     }
 
     /// The clear best search result for `play <q>` / `queue <q>`, if there is one.

@@ -29,6 +29,24 @@ If they asked for shuffle, turn shuffle on; otherwise turn it off.
 - Files are read every time a skill runs. Saving the file is enough; there's nothing to
   reload.
 
+## Built-ins: `run:`
+
+`run: <built-in>` in the front matter runs code instead of the agent: no model call, about a
+second. The typed text is split into a query and flags taken off its end: shuffle words
+(shuffle, shuffled, random, mix) and repeat words (repeat, loop, looped), with joiners like
+"on" and "and" (`damn on repeat`). The reply is a fixed-command reply.
+
+| `run:` | does | goes to the agent when |
+|---|---|---|
+| `play_liked` | Liked Songs, shuffled if asked | never |
+| `play_album` | an album whose name is exactly the query, optionally with its artist before or after it (`damn kendrick`); from track 1; shuffle and repeat set after | no album is named exactly that |
+| `play_artist` | the artist, shuffled | no top artist result has exactly that name |
+| `like_song` | likes the named song, or the current one when nothing is typed | the song isn't a clear match |
+
+When the built-in can't tell what was meant, the skill goes to the agent as usual, so keep a
+body that does the job. Free text that the agent matches to the skill also uses the body.
+`like <song>` typed at the bar uses `like_song` too.
+
 ## What the agent receives
 
 `play album damn shuffle` sends this as the user's message:

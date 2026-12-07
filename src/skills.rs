@@ -36,6 +36,13 @@ pub struct Skill {
     /// The input list as written, e.g. `(album) [repeat] [shuffle]`.
     pub args: String,
     pub params: Vec<Param>,
+    /// A built-in that runs instead of the agent (`run: play_album`). The body is still the
+    /// agent's instructions when the built-in can't decide, and when free text finds the skill.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub run: String,
+    /// Destructive actions this skill may take without the user saying so (`allow: [remove]`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub allow: Vec<String>,
     #[serde(skip)]
     pub body: String,
 }
@@ -103,6 +110,7 @@ pub fn parse(file: &str, text: &str) -> Option<Skill> {
         return None;
     }
     let (mut description, mut args, mut body) = (String::new(), String::new(), text);
+    let (mut run, mut allow) = (String::new(), Vec::new());
     let trimmed = text.trim_start();
     if let Some(rest) = trimmed.strip_prefix("---") {
         let end = rest.find("\n---")?;
@@ -112,13 +120,59 @@ pub fn parse(file: &str, text: &str) -> Option<Skill> {
                 match k.trim() {
                     "description" => description = v,
                     "args" => args = v,
+                    "run" => run = v,
+                    "allow" => allow = list(&v),
                     _ => {}
                 }
             }
         }
         body = rest[end + 4..].trim_start_matches(['-']);
     }
-    Some(Skill { name: words(file), file: file.to_string(), description, params: params(&args), args, body: body.trim().to_string() })
+    Some(Skill { name: words(file), file: file.to_string(), description, params: params(&args), args, run, allow, body: body.trim().to_string() })
+}
+
+/// `[remove, unlike]` or `remove, unlike` → ["remove", "unlike"].
+fn list(v: &str) -> Vec<String> {
+    v.trim_matches(['[', ']'])
+        .split(',')
+        .map(|w| w.trim().trim_matches(['"', '\'']).to_lowercase())
+        .filter(|w| !w.is_empty())
+        .collect()
+}
+
+const SHUFFLE_WORDS: &[&str] = &["shuffle", "shuffled", "random", "mix"];
+const REPEAT_WORDS: &[&str] = &["repeat", "loop", "looped"];
+/// Left behind once a flag is taken off the end: "damn on repeat", "damn and shuffle".
+const JOINERS: &[&str] = &["on", "and", "with", "in", "then", "&"];
+
+/// What a built-in needs from the typed text: the query, and the flags at its end.
+#[derive(Debug, PartialEq, Default)]
+pub struct Typed {
+    pub query: String,
+    pub shuffle: bool,
+    pub repeat: bool,
+}
+
+/// Takes shuffle/repeat words off the end of the text. Only the end, so "Random Access
+/// Memories" keeps its first word.
+pub fn flags(text: &str) -> Typed {
+    let mut words: Vec<&str> = text.split_whitespace().collect();
+    let mut t = Typed::default();
+    while let Some(w) = words.last() {
+        let l = w.to_lowercase();
+        let l = l.trim_matches(|c: char| !c.is_alphanumeric());
+        if SHUFFLE_WORDS.contains(&l) {
+            t.shuffle = true;
+        } else if REPEAT_WORDS.contains(&l) {
+            t.repeat = true;
+        } else if (t.shuffle || t.repeat) && JOINERS.contains(&l) {
+        } else {
+            break;
+        }
+        words.pop();
+    }
+    t.query = words.join(" ");
+    t
 }
 
 /// `(album) [repeat] [shuffle]` → album (required), repeat, shuffle (optional).
@@ -211,6 +265,26 @@ mod tests {
         assert_eq!(m("whats this"), Some(("whats-this".into(), "".into())));
         assert_eq!(m("next"), None);
         assert_eq!(m("playlist gym"), None);
+    }
+
+    #[test]
+    fn run_and_allow_keys() {
+        let s = parse("clean_up", "---\nrun: play_album\nallow: [remove, Unlike]\n---\nbody").unwrap();
+        assert_eq!(s.run, "play_album");
+        assert_eq!(s.allow, vec!["remove", "unlike"]);
+        assert!(parse("x", "body").unwrap().allow.is_empty());
+    }
+
+    #[test]
+    fn flag_words() {
+        let t = |q: &str, s: bool, r: bool| Typed { query: q.into(), shuffle: s, repeat: r };
+        assert_eq!(flags("damn shuffle"), t("damn", true, false));
+        assert_eq!(flags("to pimp a butterfly on repeat"), t("to pimp a butterfly", false, true));
+        assert_eq!(flags("damn shuffled and looped"), t("damn", true, true));
+        assert_eq!(flags("Random Access Memories"), t("Random Access Memories", false, false));
+        assert_eq!(flags("shuffle"), t("", true, false));
+        assert_eq!(flags("in rainbows"), t("in rainbows", false, false));
+        assert_eq!(flags(""), t("", false, false));
     }
 
     #[test]
