@@ -99,14 +99,22 @@ func activeScreen() -> NSScreen? {
 }
 
 /// Appends a line to ~/Library/Logs/hum-app.log (hotkeys, bar focus), for debugging.
+/// Off the main thread, one open handle, millisecond timestamps (so latency can be read off
+/// the log).
+private let logQueue = DispatchQueue(label: "hum.log", qos: .utility)
+nonisolated(unsafe) private var logHandle: FileHandle?
+private let logStamp: Date.ISO8601FormatStyle = .iso8601.time(includingFractionalSeconds: true)
+
 func debugLog(_ message: String) {
-    let url = URL(fileURLWithPath: NSHomeDirectory() + "/Library/Logs/hum-app.log")
-    let line = "\(Date().formatted(.iso8601)) \(message)\n"
-    if let h = try? FileHandle(forWritingTo: url) {
-        h.seekToEndOfFile()
-        h.write(Data(line.utf8))
-        try? h.close()
-    } else {
-        try? Data(line.utf8).write(to: url)
+    let now = Date()
+    logQueue.async {
+        let url = URL(fileURLWithPath: NSHomeDirectory() + "/Library/Logs/hum-app.log")
+        if logHandle == nil {
+            if !FileManager.default.fileExists(atPath: url.path) { FileManager.default.createFile(atPath: url.path, contents: nil) }
+            logHandle = try? FileHandle(forWritingTo: url)
+            _ = try? logHandle?.seekToEnd()
+        }
+        let line = "\(now.formatted(.iso8601.year().month().day().dateSeparator(.dash))) \(now.formatted(logStamp)) \(message)\n"
+        logHandle?.write(Data(line.utf8))
     }
 }

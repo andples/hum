@@ -24,7 +24,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let s = Settings.shared
 
     /// The LaunchAgent that runs `hum daemon` (contrib/launchd).
-    static let launchdLabel = "com.andples.hum"
+    nonisolated static let launchdLabel = "com.andples.hum"
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if Snapshot.runIfAsked(client: client) { return }
@@ -40,6 +40,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.toast.show(text, style, seconds: seconds)
         }
         bar.model.foreground = { [weak self] in self?.toast.dismiss() }
+        toast.prepare()
         settingsWindow = SettingsWindow(socketPath: client.socketPath)
 
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -67,6 +68,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             } else {
                 self.bar.model.endListening()
             }
+            self.bar.listeningEnded()
         }
         bar.model.stopListening = { [weak self] in self?.voice.stop() }
         audioOutput = AudioOutputFollower(client: client)
@@ -116,7 +118,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 if case .success = result { self.refreshStatus(); return }
-                if attempt == 0 { self.startDaemon() }
+                if attempt == 0 { DispatchQueue.global(qos: .userInitiated).async { Self.startDaemon() } }
                 if attempt < 20 {
                     DispatchQueue.main.asyncAfter(deadline: .now() + (attempt < 5 ? 0.3 : 3)) {
                         self.connect(attempt: attempt + 1)
@@ -128,7 +130,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func startDaemon() {
+    /// Off the main thread: launchctl can take a while.
+    nonisolated private static func startDaemon() {
         let kick = Process()
         kick.executableURL = URL(fileURLWithPath: "/bin/launchctl")
         kick.arguments = ["kickstart", "gui/\(getuid())/\(Self.launchdLabel)"]
@@ -138,7 +141,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         kick.waitUntilExit()
         if kick.terminationStatus == 0 { return }
         // No LaunchAgent: run the daemon ourselves. It outlives the app, like the launchd one would.
-        guard let bin = Self.humBinary() else { return }
+        guard let bin = humBinary() else { return }
         let p = Process()
         p.executableURL = URL(fileURLWithPath: bin)
         p.arguments = ["daemon"]
@@ -147,7 +150,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         try? p.run()
     }
 
-    static func humBinary() -> String? {
+    nonisolated static func humBinary() -> String? {
         let home = NSHomeDirectory()
         let path = (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":").map { "\($0)/hum" }
         return ([home + "/.cargo/bin/hum", "/opt/homebrew/bin/hum", "/usr/local/bin/hum"] + path)
@@ -203,6 +206,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func toggleVoice() {
         if voice.isListening {
             bar.model.endListening()
+            bar.listeningEnded()
             return
         }
         Task { @MainActor in
@@ -312,6 +316,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 guard let self else { return }
                 let any = try? result.get()
                 let st = any.flatMap { $0 is NSNull ? nil : try? Decode.value($0, as: PlayerState.self) }
+                // The bar opens on this, instead of on whatever it saw last time.
+                self.bar.model.state = st
+                self.bar.model.stateAt = Date()
                 let now = st?.is_playing ?? false
                 if now != self.playing { self.playing = now; self.updateIcon() }
             }

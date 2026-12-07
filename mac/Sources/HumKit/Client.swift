@@ -17,6 +17,8 @@ public final class HumClient: @unchecked Sendable {
 
     private let lock = NSLock()
     private var fd: Int32 = -1
+    /// Which connection `fd` is: fd numbers are reused, generations aren't.
+    private var conn = 0
     private var nextId = 1
     private var pending: [Int: Pending] = [:]
     private let writeQueue = DispatchQueue(label: "hum.client.write")
@@ -54,21 +56,30 @@ public final class HumClient: @unchecked Sendable {
                      done: @escaping (Result<Any, Error>) -> Void) {
         writeQueue.async { [self] in
             do {
-                let sock = try ensureConnected()
-                let id: Int = lock.withLock {
+                var msg: [String: Any] = ["method": method]
+                if let params { msg["params"] = params }
+                let (sock, c) = try ensureConnected()
+                // Registered only if that connection is still the live one; otherwise its
+                // disconnect has already run and would never fail this request.
+                let id: Int? = lock.withLock {
+                    guard conn == c, fd == sock else { return nil }
                     let id = nextId
                     nextId += 1
                     pending[id] = Pending(done: done, event: onEvent)
                     return id
                 }
-                var msg: [String: Any] = ["id": id, "method": method]
-                if let params { msg["params"] = params }
-                var data = try JSONSerialization.data(withJSONObject: msg)
+                guard let id else { done(.failure(Failure("disconnected"))); return }
+                msg["id"] = id
+                guard var data = try? JSONSerialization.data(withJSONObject: msg) else {
+                    let p = lock.withLock { pending.removeValue(forKey: id) }
+                    p?.done(.failure(Failure("bad request")))
+                    return
+                }
                 data.append(0x0A)
                 if !writeAll(sock, data) {
                     let p = lock.withLock { pending.removeValue(forKey: id) }
                     p?.done(.failure(Failure("disconnected")))
-                    disconnect(sock)
+                    disconnect(sock, c)
                 }
             } catch {
                 done(.failure(error))
@@ -79,15 +90,15 @@ public final class HumClient: @unchecked Sendable {
     /// Closes the connection; pending requests fail.
     public func close() {
         writeQueue.async { [self] in
-            let s = lock.withLock { fd }
-            if s >= 0 { disconnect(s) }
+            let (s, c) = lock.withLock { (fd, conn) }
+            if s >= 0 { disconnect(s, c) }
         }
     }
 
     // MARK: - Socket
 
-    private func ensureConnected() throws -> Int32 {
-        if let s = lock.withLock({ fd >= 0 ? fd : nil }) { return s }
+    private func ensureConnected() throws -> (Int32, Int) {
+        if let live = lock.withLock({ fd >= 0 ? (fd, conn) : nil }) { return live }
         let s = socket(AF_UNIX, SOCK_STREAM, 0)
         guard s >= 0 else { throw Failure("no socket") }
         var one: Int32 = 1
@@ -106,12 +117,12 @@ public final class HumClient: @unchecked Sendable {
             }
         }
         guard ok else { Darwin.close(s); throw Failure("daemon offline") }
-        lock.withLock { fd = s }
-        let t = Thread { [weak self] in self?.readLoop(s) }
+        let c: Int = lock.withLock { fd = s; conn += 1; return conn }
+        let t = Thread { [weak self] in self?.readLoop(s, c) }
         t.name = "hum.client.read"
         t.start()
         DispatchQueue.main.async { self.onConnection?(true) }
-        return s
+        return (s, c)
     }
 
     private func writeAll(_ s: Int32, _ data: Data) -> Bool {
@@ -126,7 +137,7 @@ public final class HumClient: @unchecked Sendable {
         }
     }
 
-    private func readLoop(_ s: Int32) {
+    private func readLoop(_ s: Int32, _ c: Int) {
         var buffer = Data()
         var chunk = [UInt8](repeating: 0, count: 65536)
         while true {
@@ -140,12 +151,14 @@ public final class HumClient: @unchecked Sendable {
                 if !line.isEmpty { handle(Data(line)) }
             }
         }
-        disconnect(s)
+        disconnect(s, c)
     }
 
-    private func disconnect(_ s: Int32) {
+    /// Ends connection `c` only: a reader from an older connection can't close a newer one that
+    /// got the same fd number.
+    private func disconnect(_ s: Int32, _ c: Int) {
         let failed: [Pending]? = lock.withLock {
-            guard fd == s else { return nil }
+            guard fd == s, conn == c else { return nil }
             fd = -1
             let p = Array(pending.values)
             pending.removeAll()

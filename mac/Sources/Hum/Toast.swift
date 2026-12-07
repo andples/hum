@@ -21,12 +21,19 @@ final class Toast: ObservableObject {
     /// The panel is wider than any toast and clear; the pill is centred in it.
     static let size = NSSize(width: 720, height: 80)
     private var hide: DispatchWorkItem?
+    /// Bumped by every show: a fade that finishes after a newer toast leaves that one up.
+    private var shown = 0
+
+    /// Builds the panel now, so the first toast doesn't pay for it.
+    func prepare() { _ = panel }
 
     /// Shows `text`; `.working` stays until replaced.
     func show(_ text: String, _ style: Style = .info, seconds: Double = 2) {
         self.text = text
         self.style = style
         hide?.cancel()
+        shown += 1
+        let mine = shown
         if let screen = activeScreen()?.visibleFrame {
             panel.setFrame(NSRect(x: screen.midX - Self.size.width / 2, y: screen.minY + 56,
                                   width: Self.size.width, height: Self.size.height), display: true)
@@ -37,7 +44,7 @@ final class Toast: ObservableObject {
         let w = DispatchWorkItem { [weak self] in
             guard let self else { return }
             NSAnimationContext.runAnimationGroup({ $0.duration = 0.2; self.panel.animator().alphaValue = 0 },
-                                                 completionHandler: { MainActor.assumeIsolated { self.panel.orderOut(nil) } })
+                                                 completionHandler: { MainActor.assumeIsolated { if self.shown == mine { self.panel.orderOut(nil) } } })
         }
         hide = w
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: w)
@@ -46,6 +53,7 @@ final class Toast: ObservableObject {
     /// Hides the toast now.
     func dismiss() {
         hide?.cancel()
+        shown += 1
         panel.orderOut(nil)
     }
 }

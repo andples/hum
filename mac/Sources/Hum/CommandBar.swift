@@ -19,6 +19,8 @@ final class BarModel: ObservableObject {
 
     /// A run started from the bar (or voice), shown until something new is typed.
     struct Run: Equatable {
+        /// Which run this is: two runs of the same text are still different runs.
+        var id = UUID()
         var input: String
         var steps: [String] = []
         var message = ""
@@ -30,8 +32,9 @@ final class BarModel: ObservableObject {
         /// An error's full text, behind Tab.
         var detail: String?
         var showDetail = false
-        /// It finished while the bar was closed: shown when the bar next opens.
+        /// It finished while the bar was closed: shown when the bar next opens (within a minute).
         var unseen = false
+        var finishedAt: Date?
     }
 
     @Published var text = "" { didSet { if text != oldValue { textChanged() } } }
@@ -45,6 +48,10 @@ final class BarModel: ObservableObject {
     /// Live slider updates: one in flight, the latest value waits.
     private var liveBusy = false
     private var livePending: Double?
+    /// Typed values wait for a pause, so "30" doesn't set 3 first.
+    private var typedLive: DispatchWorkItem?
+    /// Return or Esc while a live value is in flight: sent once it lands, so it can't be overtaken.
+    private var afterLive: (() -> Void)?
     @Published var state: PlayerState?
     @Published var stateAt = Date()
     /// Bumped to move the caret to the end after replacing the text.
@@ -102,7 +109,12 @@ final class BarModel: ObservableObject {
         itemsFor = ""
         selected = nil
         historySel = nil
-        if let r = run, r.working || r.unseen { run?.unseen = false } else { run = nil }
+        enterWhenReady = nil
+        if let r = run, r.working || (r.unseen && (r.finishedAt.map { -$0.timeIntervalSinceNow < 60 } ?? false)) {
+            run?.unseen = false
+        } else {
+            run = nil
+        }
         editor = nil
         listening = false
         loadHistory()
@@ -124,6 +136,7 @@ final class BarModel: ObservableObject {
         guard !listening else { return }
         if editor != nil { editorTyped(); return }
         let input = text
+        if enterWhenReady != nil, enterWhenReady != input { enterWhenReady = nil }
         if !input.isEmpty { run = nil; historySel = nil }
         if input.trimmingCharacters(in: .whitespaces).isEmpty || input.hasPrefix("?") {
             items = []
@@ -131,6 +144,10 @@ final class BarModel: ObservableObject {
             selected = nil
             return
         }
+        // A first word alone completes from verbs, skills and aliases: ask at once. Search waits
+        // for a pause in typing.
+        let local = !input.trimmingCharacters(in: .whitespaces).contains(" ")
+        if local { complete(input); return }
         let w = DispatchWorkItem { [weak self] in self?.complete(input) }
         debounce = w
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: w)
@@ -183,6 +200,8 @@ final class BarModel: ObservableObject {
             if runIfReady { start(shownHistory[i].input) } else { text = shownHistory[i].input; caretToken += 1 }
             return
         }
+        // Tab on completions for older text would replace what's typed with a stale item.
+        if index == nil, itemsFor != text { return }
         guard let i = index ?? selected ?? (items.isEmpty ? nil : 0), items.indices.contains(i) else { return }
         let item = items[i]
         if runIfReady, let p = item.param {
@@ -233,9 +252,11 @@ final class BarModel: ObservableObject {
         text = ""
         items = []
         historySel = nil
-        run = Run(input: input)
+        let started = Run(input: input)
+        let id = started.id
+        run = started
         client.send("run", ["input": input], onEvent: { [weak self] event in
-            guard let self, self.run?.input == input else { return }
+            guard let self, self.run?.id == id else { return }
             if let d = (event["detail"] as? String) ?? (event["name"] as? String) {
                 self.run?.steps.append(d)
                 if !self.isOpen { self.background?(d, .working, 0) }
@@ -243,41 +264,42 @@ final class BarModel: ObservableObject {
         }) { result in
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
-                let current = self.run?.input == input
+                guard var r = self.run, r.id == id else {
+                    // Replaced by something newer in the bar: its result goes to the toast.
+                    switch result {
+                    case .success(let any):
+                        let m = (try? Decode.value(any, as: Outcome.self))?.message ?? ""
+                        if !m.isEmpty { self.background?(m, .info, 4) }
+                    case .failure(let error):
+                        self.background?("\(error)", .error, 4)
+                    }
+                    self.loadHistory()
+                    return
+                }
                 switch result {
                 case .success(let any):
                     let outcome = try? Decode.value(any, as: Outcome.self)
                     let message = outcome?.message ?? ""
-                    if outcome?.kind == "command", self.run?.steps.isEmpty ?? true {
-                        if current { self.run = nil }
+                    if outcome?.kind == "command", r.steps.isEmpty {
+                        self.run = nil
                         self.commandDone?(message, false)
-                    } else if current {
-                        self.run?.message = message
-                        self.run?.usage = outcome?.usage
-                        self.run?.mono = outcome?.kind == "report"
-                        self.run?.working = false
-                        if !self.isOpen {
-                            self.run?.unseen = true
-                            self.background?(message.isEmpty ? "Done" : message, .info, 6)
-                        }
-                    } else {
-                        // Replaced by something newer in the bar: its result goes to the toast.
-                        self.background?(message.isEmpty ? "Done" : message, .info, 6)
+                        self.loadHistory()
+                        return
                     }
+                    r.message = message
+                    r.usage = outcome?.usage
+                    r.mono = outcome?.kind == "report"
+                    if !self.isOpen { self.background?(message.isEmpty ? "Done" : message, .info, 6) }
                 case .failure(let error):
-                    if current {
-                        self.run?.detail = (error as? HumClient.Failure)?.detail
-                        self.run?.message = "\(error)"
-                        self.run?.failed = true
-                        self.run?.working = false
-                        if !self.isOpen {
-                            self.run?.unseen = true
-                            self.background?("\(error)", .error, 4)
-                        }
-                    } else {
-                        self.background?("\(error)", .error, 4)
-                    }
+                    r.detail = (error as? HumClient.Failure)?.detail
+                    r.message = "\(error)"
+                    r.failed = true
+                    if !self.isOpen { self.background?("\(error)", .error, 4) }
                 }
+                r.working = false
+                r.finishedAt = Date()
+                r.unseen = !self.isOpen
+                self.run = r // one update, one relayout
                 self.loadHistory()
             }
         }
@@ -305,6 +327,10 @@ extension BarModel {
     func voiceFailed(_ label: String, detail: String?) {
         listening = false
         text = ""
+        if run?.working == true {
+            background?(label, .error, 4) // keep the run that's still going
+            return
+        }
         run = Run(input: "voice", message: label, failed: true, working: false, detail: detail)
     }
 
@@ -349,7 +375,10 @@ extension BarModel {
             guard let v = e.param.parse(t) else { return }
             e.value = e.param.clamp(v)
             editor = e
-            sendLive()
+            typedLive?.cancel()
+            let w = DispatchWorkItem { [weak self] in self?.sendLive() }
+            typedLive = w
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: w)
         } else if let i = e.param.options?.firstIndex(where: { $0.label.lowercased().hasPrefix(t.lowercased()) }) {
             e.choice = i
             editor = e
@@ -360,18 +389,32 @@ extension BarModel {
     func editorCommit() {
         guard let e = editor else { return }
         let cmd = e.param.isRange ? e.param.command(for: e.value) : e.param.options?[safe: e.choice]?.command
+        typedLive?.cancel()
         editor = nil
         text = ""
-        if let cmd { start(cmd) }
+        guard let cmd else { return }
+        if liveBusy {
+            livePending = nil
+            afterLive = { [weak self] in self?.start(cmd) }
+        } else {
+            start(cmd)
+        }
     }
 
     /// Esc: put a live value back and return to the input.
     func editorCancel() {
         guard let e = editor else { return }
+        typedLive?.cancel()
         editor = nil
         text = ""
         if e.param.live == true, e.value != e.original, let cmd = e.param.command(for: e.original) {
-            client.send("run", ["input": cmd, "record": false], onEvent: nil) { _ in }
+            let restore = { [client] in client.send("run", ["input": cmd, "record": false], onEvent: nil) { _ in } }
+            if liveBusy {
+                livePending = nil
+                afterLive = restore
+            } else {
+                restore()
+            }
         }
     }
 
@@ -385,7 +428,10 @@ extension BarModel {
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 self.liveBusy = false
-                if self.livePending != nil {
+                if let after = self.afterLive {
+                    self.afterLive = nil
+                    after()
+                } else if self.livePending != nil {
                     self.livePending = nil
                     self.sendLive()
                 }
@@ -427,23 +473,22 @@ final class CommandBar: NSObject, NSWindowDelegate {
     func toggle() { isVisible ? hide() : show() }
 
     func show(listening: Bool = false) {
+        // Sol's placement (PanelManager.showWindow): centred, top edge 30% of the visible
+        // height above the middle, on the front window's screen.
+        guard let screen = frontWindowScreen()?.visibleFrame else { return }
         model.isOpen = true
         model.reset()
         if model.run != nil { model.foreground?() }
         model.listening = listening
-        // Sol's placement (PanelManager.showWindow): centred, top edge 30% of the visible
-        // height above the middle, on the front window's screen.
-        guard let screen = frontWindowScreen()?.visibleFrame else { return }
         anchorTop = floor(screen.midY + screen.height * 0.3)
         // Input 56, footer 40, rules, and a margin above the Dock.
         model.maxBody = max(120, anchorTop - screen.minY - 24 - 56 - 42)
-        relayout()
+        relayout(force: true)
         panel.setFrameOrigin(NSPoint(x: floor(screen.midX - Self.width / 2), y: anchorTop - panel.frame.height))
-        let front = NSWorkspace.shared.frontmostApplication
         panel.setIsVisible(true)
         panel.makeKeyAndOrderFront(nil)
-        debugLog("bar show: key \(panel.isKeyWindow) active \(NSApp.isActive) front \(front?.localizedName ?? "-") frame \(panel.frame) screen \(panel.screen?.frame ?? .zero) visible \(panel.isVisible) onActiveSpace \(panel.isOnActiveSpace) alpha \(panel.alphaValue) fit \(hosting.fittingSize)")
         if let field = hosting.firstDescendant(of: NSTextField.self) { panel.makeFirstResponder(field) }
+        debugLog("bar show: key \(panel.isKeyWindow)")
         refreshStatus()
         poll?.invalidate()
         poll = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
@@ -466,7 +511,9 @@ final class CommandBar: NSObject, NSWindowDelegate {
     }
 
     /// Keeps the top edge still while the list grows and shrinks.
-    func relayout() {
+    /// Skipped while hidden (results arriving in the background); `show` forces one.
+    func relayout(force: Bool = false) {
+        guard force || panel.isVisible else { return }
         BarMiddle.updateScroll(model, colors: Settings.shared.colors)
         hosting.layoutSubtreeIfNeeded()
         let h = hosting.fittingSize.height
@@ -485,6 +532,12 @@ final class CommandBar: NSObject, NSWindowDelegate {
                 self.model.stateAt = Date()
             }
         }
+    }
+
+    /// Dictation ended while another app had focus (the bar stays up during dictation, for the
+    /// permission prompts): close it now instead of leaving it floating.
+    func listeningEnded() {
+        if panel.isVisible && !panel.isKeyWindow { hide() }
     }
 
     func windowDidResignKey(_ notification: Notification) {
