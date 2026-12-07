@@ -1,3 +1,4 @@
+import CoreAudio
 import XCTest
 @testable import HumKit
 
@@ -137,5 +138,32 @@ final class ClientTests: XCTestCase {
         let c = try Decode.value(raw, as: Completion.self)
         XCTAssertEqual(c.param?.value, 40)
         XCTAssertEqual(c.param?.live, true)
+    }
+}
+
+final class AwayTests: XCTestCase {
+    func testHeadphonesLeavingNeverFollowsToTheSpeakers() {
+        for t in [kAudioDeviceTransportTypeBluetooth, kAudioDeviceTransportTypeBluetoothLE, kAudioDeviceTransportTypeAirPlay] {
+            XCTAssertEqual(Away.onOutputChange(oldTransport: t, setting: "pause"), .headphonesLeft)
+            XCTAssertEqual(Away.onOutputChange(oldTransport: t, setting: "follow"), .follow)
+            // An unknown value is treated as the safe default.
+            XCTAssertEqual(Away.onOutputChange(oldTransport: t, setting: ""), .headphonesLeft)
+        }
+        for t in [kAudioDeviceTransportTypeBuiltIn, kAudioDeviceTransportTypeUSB, kAudioDeviceTransportTypeHDMI, UInt32(0)] {
+            XCTAssertEqual(Away.onOutputChange(oldTransport: t, setting: "pause"), .follow)
+        }
+    }
+
+    func testSettingsFromConfig() {
+        XCTAssertEqual(Away.Settings(config: [:]), Away.Settings())
+        let s = Away.Settings(config: ["spotify": ["device": "den", "headphones_left": "follow",
+                                                   "away_on": ["lock"], "return_on_unlock": true]])
+        XCTAssertEqual(s.player, "den")
+        XCTAssertEqual(s.headphonesLeft, "follow")
+        XCTAssertTrue(s.handsOff(on: "lock"))
+        XCTAssertFalse(s.handsOff(on: "sleep"))
+        XCTAssertTrue(s.returnOnUnlock)
+        XCTAssertTrue(Away.Settings().handsOff(on: "sleep"))
+        XCTAssertFalse(Away.Settings().handsOff(on: "lock"))
     }
 }

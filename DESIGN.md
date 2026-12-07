@@ -42,6 +42,16 @@ Working name. Rename freely.
     device list. When the device isn't listed, takeover runs `spotify.player_restart`
     (`launchctl kickstart -k …`) and waits up to 12 s for it. Measured: `play humble` 5.2 s
     with the restart.
+- **Walking away** (PROTOCOL.md, "Walking away"): when headphones disconnect, the Mac app
+    pauses hum's player on the CoreAudio event (`headphones_left`), then `handoff` moves
+    playback to `spotify.away_device` (the iPhone) if it's listed, or leaves it paused. The
+    speakers are never resumed automatically: the app skips `device hum`/`play` after such a
+    change, and the daemon refuses unrecorded resumes until the user issues a command. Lock
+    and sleep hand off too when listed in `spotify.away_on` (default headphones and sleep).
+    Verified live on 2026-12-08 through the daemon: hum playing → paused → moved to the iPhone
+    (listed as "iPhone" while its Spotify app was in the background), and the follower's
+    `play` refused. Not yet exercised with real AirPods, a lock or a lid close. What spotifyd
+    does when its output device vanishes is still unverified; pausing first covers it.
 - **Front ends:** a Mac menu-bar app (Swift) first. On Linux, Hyprland binds call
   `hum run …` until a front end exists.
 

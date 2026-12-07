@@ -72,6 +72,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         bar.model.stopListening = { [weak self] in self?.voice.stop() }
         audioOutput = AudioOutputFollower(client: client)
+        audioOutput.toast = { [weak self] message in self?.toast.show(message, .info, seconds: 4) }
         audioOutput.start()
 
         client.onConnection = { [weak self] up in
@@ -285,6 +286,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 guard let self else { return }
                 if case .failure(let e) = result { self.toast.show("\(e)", .error, seconds: 4); return }
                 self.loadKeys()
+                self.audioOutput.loadSettings()
             }
         }
     }

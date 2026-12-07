@@ -212,7 +212,11 @@ pub async fn execute(core: &Core, cmd: Cmd) -> Result<Outcome> {
             }
         },
         Cmd::Resume => {
-            sp.play(None, None, None).await?;
+            match sp.play(None, None, None).await {
+                // Some players (iOS) refuse a resume while already playing.
+                Err(e) if spotify::is_restricted(&e) && sp.state().await.ok().flatten().is_some_and(|s| s["is_playing"] == true) => {}
+                other => other?,
+            }
             Outcome::cmd("Playing")
         }
         Cmd::Pause => {
