@@ -220,6 +220,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     static func voiceLabel(_ error: Error) -> String {
         let e = error as NSError
         switch (e.domain, e.code) {
+        case ("kLSRErrorDomain", 201): return "Dictation is off"
         case ("kAFAssistantErrorDomain", 1110): return "No speech heard"
         case ("kAFAssistantErrorDomain", 1700): return "Speech Recognition not allowed"
         case ("kAFAssistantErrorDomain", 1101), ("kAFAssistantErrorDomain", 1107): return "Dictation unavailable"
