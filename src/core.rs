@@ -439,6 +439,9 @@ impl Core {
     /// which destructive tools the run may use.
     pub async fn ask_as(&self, input: &str, said: &str, allow: &[String], events: Events<'_>) -> Result<Outcome> {
         let mut permit = crate::permit::Permit::new(said, allow);
+        if said != input {
+            permit = permit.in_skill(); // `input` is a skill's prompt built from `said`
+        }
         {
             let mut consent = self.consent.lock().await;
             if crate::permit::is_yes(said) && self.convo_live().await {

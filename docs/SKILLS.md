@@ -57,8 +57,15 @@ run may use one of these only when:
 - what the user typed has a matching whole word (remove, delete, get rid of, take out,
   dedupe, duplicates… for removals; unlike, unsave, unfollow… for the library; public,
   share, publish), or
-- the skill they ran by name allows it: `allow: [remove]` (or `unlike`, `public`). The skill's
+- the skill they ran by name allows it: `allow: [remove]` (or `unlike`, `public`, `create`). The skill's
   body never counts as the user's words.
+
+**Creating a playlist** is gated the same way: the user's words must have "playlist" and a
+verb (make, create, build, save, new…), or "playlist" typed while running a skill by name
+(`tour kendrick playlist`), or the skill has `allow: [create]` (`discography`, `on repeat`,
+`rediscover`, `time machine`). Otherwise a set of tracks plays through `play` with `uris`,
+which uses hum's single private "hum" playlist, replaced each time. Spotify's API can't make
+folders, so that one playlist is hum's scratch space.
 
 Otherwise the tool answers "Refused…" and the agent asks in its reply. A short "yes" next
 grants exactly what was refused. One run removes at most 200 items on the user's words alone;

@@ -1,6 +1,7 @@
 ---
 description: Favourites you've stopped playing
 args: [count] [play]
+allow: [create]
 ---
 Find songs the user loved and has drifted away from. Use [count] songs, default 25.
 

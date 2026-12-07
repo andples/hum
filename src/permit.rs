@@ -17,6 +17,8 @@ pub enum Kind {
     Unlike,
     /// Making a playlist public.
     Public,
+    /// Creating a playlist: only when asked. Track lists play through hum's own "hum" playlist.
+    Create,
 }
 
 impl Kind {
@@ -25,6 +27,7 @@ impl Kind {
             Kind::Remove => "remove",
             Kind::Unlike => "unlike",
             Kind::Public => "public",
+            Kind::Create => "create",
         }
     }
 
@@ -42,6 +45,8 @@ impl Kind {
                 "removed", "removing", "delete", "deleted", "get rid",
             ],
             Kind::Public => &["public", "publicly", "share", "shared", "publish"],
+            // Also needs the word "playlist" (see `Permit::check`).
+            Kind::Create => &["make", "create", "build", "save", "new", "generate", "put"],
         }
     }
 }
@@ -59,7 +64,9 @@ pub fn destructive(name: &str, input: &Value) -> Option<(Kind, usize)> {
     match name {
         "remove_from_playlist" => Some((Kind::Remove, n())),
         "library" if input["action"] == "remove" => Some((Kind::Unlike, n())),
-        "edit_playlist" | "create_playlist" if input["public"] == true => Some((Kind::Public, 0)),
+        "edit_playlist" if input["public"] == true => Some((Kind::Public, 0)),
+        "create_playlist" if input["public"] == true => Some((Kind::Public, 0)),
+        "create_playlist" => Some((Kind::Create, 0)),
         _ => None,
     }
 }
@@ -72,6 +79,7 @@ pub struct Permit {
     allow: Vec<String>,
     /// Everything is allowed (`hum mcp` with `HUM_MCP_DESTRUCTIVE=1`: the client asks the user).
     all: bool,
+    skill: bool,
     removed: AtomicUsize,
     /// Kinds refused in this run: the agent asks, and a "yes" next time permits exactly these.
     refused: std::sync::Mutex<Vec<Kind>>,
@@ -90,6 +98,12 @@ pub fn is_yes(text: &str) -> bool {
 impl Permit {
     pub fn new(said: &str, allow: &[String]) -> Self {
         Permit { said: said.to_lowercase(), allow: allow.to_vec(), ..Default::default() }
+    }
+
+    /// The user ran a skill by name: its [playlist] option typed is enough to create one.
+    pub fn in_skill(mut self) -> Self {
+        self.skill = true;
+        self
     }
 
     /// Also permits `kinds` (the user said yes to them).
@@ -112,7 +126,13 @@ impl Permit {
         if self.all || self.allow.iter().any(|a| a == kind.name()) {
             return Ok(());
         }
-        if !kind.verbs().iter().any(|v| has_words(&self.said, v)) {
+        let asked = if kind == Kind::Create {
+            let playlist = has_words(&self.said, "playlist") || has_words(&self.said, "playlists");
+            playlist && (self.skill || kind.verbs().iter().any(|v| has_words(&self.said, v)))
+        } else {
+            kind.verbs().iter().any(|v| has_words(&self.said, v))
+        };
+        if !asked {
             self.refused.lock().unwrap().push(kind);
             return Err(format!(
                 "Refused: {} needs the user's own say-so, and their request didn't ask for it. Don't retry; ask them in your reply.",
@@ -161,6 +181,20 @@ mod tests {
             assert!(p.check("edit_playlist", &json!({"public": true})).is_err(), "{said}");
         }
         assert!(Permit::new("Remove the live tracks, please.", &[]).check("remove_from_playlist", &rm).is_ok());
+    }
+
+    #[test]
+    fn playlists_only_when_asked() {
+        let mk = json!({"name": "Mellow Focus"});
+        assert!(Permit::new("play me something mellow for focusing", &[]).check("create_playlist", &mk).is_err());
+        assert!(Permit::new("play my gym playlist", &[]).check("create_playlist", &mk).is_err());
+        assert!(Permit::new("make me a playlist of mellow stuff", &[]).check("create_playlist", &mk).is_ok());
+        assert!(Permit::new("save this as a new playlist", &[]).check("create_playlist", &mk).is_ok());
+        assert!(Permit::new("tour kendrick playlist", &[]).in_skill().check("create_playlist", &mk).is_ok());
+        assert!(Permit::new("tour kendrick", &[]).in_skill().check("create_playlist", &mk).is_err());
+        assert!(Permit::new("time machine 1999", &["create".into()]).check("create_playlist", &mk).is_ok());
+        // A private playlist asked for isn't a public one.
+        assert!(Permit::new("make a playlist", &[]).check("create_playlist", &json!({"public": true})).is_err());
     }
 
     #[test]

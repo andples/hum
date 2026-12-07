@@ -2,6 +2,7 @@
 description: A playlist of every studio album, oldest first
 args: (artist) [deluxe] [singles] [play]
 advisor: true
+allow: [create]
 ---
 Make a private playlist named "<Artist> — Discography" with every studio album by the artist,
 oldest first, each album complete and in track order (use album_uris).

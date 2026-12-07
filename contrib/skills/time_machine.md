@@ -1,6 +1,7 @@
 ---
 description: A playlist from one year
 args: (year) [length]
+allow: [create]
 ---
 Make a playlist of music released in the given year that this user in particular would enjoy.
 Aim for [length], default about an hour.
