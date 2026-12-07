@@ -399,10 +399,15 @@ async fn current_track(core: &Core) -> Result<Value> {
 pub async fn play_uri(core: &Core, uri: &str) -> Result<String> {
     let sp = &core.sp;
     match spotify::uri_kind(uri) {
-        Some("track") | Some("episode") => {
-            core.play_tracks(vec![uri.to_string()], None).await?;
-            let t = sp.track(uri).await.unwrap_or(Value::Null);
-            Ok(if t.is_null() { uri.to_string() } else { track_label(&t) })
+        Some("track") => {
+            // One lookup gives both the album to play in and the label.
+            let t = sp.track(uri).await?;
+            core.play_track(uri, t["album"]["uri"].as_str()).await?;
+            Ok(track_label(&t))
+        }
+        Some("episode") => {
+            core.play_track(uri, None).await?;
+            Ok(uri.to_string())
         }
         Some(_) => {
             sp.play(Some(uri), None, None).await?;
@@ -605,12 +610,14 @@ async fn complete_fixed(core: &Core, raw: &str) -> Result<Vec<Completion>> {
                 });
             }
         }
-        let cfg = core.cfg.read().await;
-        for (a, exp) in &cfg.aliases {
-            if a.starts_with(q) {
-                out.push(Completion { label: a.clone(), detail: exp.clone(), kind: "alias", replace: a.clone(), run: true , param: None});
+        {
+            let cfg = core.cfg.read().await;
+            for (a, exp) in &cfg.aliases {
+                if a.starts_with(q) {
+                    out.push(Completion { label: a.clone(), detail: exp.clone(), kind: "alias", replace: a.clone(), run: true , param: None});
+                }
             }
-        }
+        } // config lock released before the network calls below
         if !out.is_empty() || q.is_empty() {
             attach_params(core, &mut out).await;
             return Ok(out);
@@ -725,8 +732,11 @@ async fn attach_params(core: &Core, out: &mut [Completion]) {
     if !out.iter().any(|c| c.kind == "verb" && PARAM_VERBS.contains(&c.label.as_str())) {
         return;
     }
-    let st = core.sp.state().await.ok().flatten().unwrap_or(Value::Null);
-    let devices = if out.iter().any(|c| c.label == "device") { core.sp.devices().await.unwrap_or_default() } else { vec![] };
+    let want_devices = out.iter().any(|c| c.label == "device");
+    let (st, devices) = tokio::join!(core.sp.state(), async {
+        if want_devices { core.sp.devices().await.unwrap_or_default() } else { vec![] }
+    });
+    let st = st.ok().flatten().unwrap_or(Value::Null);
     for c in out.iter_mut().filter(|c| c.kind == "verb") {
         c.param = param_for(&c.label, &st, &devices);
     }

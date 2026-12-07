@@ -360,10 +360,13 @@ pub async fn call(core: &Core, name: &str, input: &Value) -> Result<Value> {
             let offset = input["offset_uri"].as_str().map(|u| json!({"uri": to_uri(u).unwrap_or_else(|| u.to_string())}));
             if uris.is_empty() && ctx.is_none() {
                 sp.play(None, None, None).await?;
-            } else if ctx.is_none() {
-                core.play_tracks(uris, input["offset_uri"].as_str().map(|u| to_uri(u).unwrap_or_else(|| u.to_string()))).await?;
+            } else if let Some(ctx) = ctx {
+                // A context wins; Spotify refuses a request with both.
+                sp.play(Some(&ctx), None, offset).await?;
+            } else if uris.len() == 1 {
+                core.play_track(&uris[0], None).await?;
             } else {
-                sp.play(ctx.as_deref(), (!uris.is_empty()).then_some(uris), offset).await?;
+                core.play_tracks(uris, input["offset_uri"].as_str().map(|u| to_uri(u).unwrap_or_else(|| u.to_string()))).await?;
             }
             // After play: loading a new context resets shuffle on some players (spotifyd).
             if let Some(on) = input["shuffle"].as_bool()

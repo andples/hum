@@ -167,7 +167,11 @@ pub async fn dispatch(core: &Core, method: &str, params: &Value, events: &(dyn F
         "history" => json!(core.history.recent(params["limit"].as_u64().unwrap_or(50) as usize)),
         "complete" => json!({"items": commands::complete(core, &input()).await?}),
         "status" => core.sp.state().await?.map(|s| slim_state(&s)).unwrap_or(Value::Null),
-        "devices" => json!(core.sp.devices().await?.iter().map(slim_device).collect::<Vec<_>>()),
+        // Always fresh: the Mac app polls this to see a restarted player come back.
+        "devices" => {
+            core.sp.player_changed();
+            json!(core.sp.devices().await?.iter().map(slim_device).collect::<Vec<_>>())
+        }
         "playlists" => json!(core.playlists().await?),
         "keys" => {
             let platform = match params["platform"].as_str() {

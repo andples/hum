@@ -23,7 +23,8 @@ pub type Events<'a> = &'a (dyn Fn(Value) + Send + Sync);
 
 pub struct Core {
     pub cfg: RwLock<Config>,
-    pub sp: Spotify,
+    /// Shared so background work (appending to hum's playlist) can outlive a request.
+    pub sp: std::sync::Arc<Spotify>,
     playlists: Mutex<Option<(Instant, Vec<Value>)>>,
     me: OnceCell<String>,
     convo: Mutex<Convo>,
@@ -36,6 +37,12 @@ pub struct Core {
     pub anthropic: reqwest::Client,
     /// The API key from `agent.api_key_cmd`, kept after the first run (cleared on reload and 401).
     pub api_key: Mutex<Option<String>>,
+    /// The player refused a list of tracks once (spotifyd always does): go straight to a context.
+    lists_refused: std::sync::atomic::AtomicBool,
+    /// Liked Songs URIs with the total and newest URI they were read at, reused while those match.
+    liked: Mutex<Option<(u64, String, Vec<String>)>>,
+    /// Bumped by every list play: a background append stops when a newer list replaces its own.
+    list_gen: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
 #[derive(Default)]
@@ -55,7 +62,7 @@ impl Core {
             .timeout(Duration::from_secs(30))
             .build()?;
         let auth = Auth::new(cfg.spotify.client_id.clone(), paths::token_file(), http.clone());
-        let sp = Spotify::new(http, auth, cfg.spotify.device.clone());
+        let sp = std::sync::Arc::new(Spotify::new(http, auth, cfg.spotify.device.clone()));
         Ok(Core {
             cfg: RwLock::new(cfg),
             sp,
@@ -64,6 +71,9 @@ impl Core {
             convo: Mutex::new(Convo::default()),
             anthropic: reqwest::Client::builder().timeout(Duration::from_secs(300)).build()?,
             api_key: Mutex::new(None),
+            lists_refused: std::sync::atomic::AtomicBool::new(false),
+            liked: Mutex::new(None),
+            list_gen: Default::default(),
             volume: Mutex::new(None),
             history: History::default(),
             usage: usage::Log::default(),
@@ -81,7 +91,9 @@ impl Core {
     pub async fn me_id(&self) -> Result<String> {
         self.me
             .get_or_try_init(|| async {
-                Ok::<_, anyhow::Error>(self.sp.me().await?["id"].as_str().unwrap_or_default().to_string())
+                // An empty id would be cached for the daemon's life: fail instead.
+                let me = self.sp.me().await?;
+                me["id"].as_str().filter(|s| !s.is_empty()).map(str::to_string).ok_or_else(|| anyhow!("Spotify didn't say who you are"))
             })
             .await
             .cloned()
@@ -104,46 +116,67 @@ impl Core {
         *self.playlists.lock().await = None;
     }
 
-    /// Plays tracks as a list. A player that refuses lists (spotifyd) gets a context instead:
-    /// one track plays in its album from that track; more go into hum's own playlist.
-    /// Either way, when they run out the player carries on (autoplay).
-    pub async fn play_tracks(&self, uris: Vec<String>, offset: Option<String>) -> Result<()> {
-        let at = |u: &Option<String>| u.as_ref().map(|u| json!({"uri": u}));
-        match self.sp.play(None, Some(uris.clone()), at(&offset)).await {
-            Err(e) if spotify::is_restricted(&e) && !uris.is_empty() => {}
-            other => return other,
+    /// Plays one track in its album from that track, as Spotify's apps do, so the album and then
+    /// autoplay follow. `album` saves a lookup when the caller has it. Episodes play alone.
+    pub async fn play_track(&self, uri: &str, album: Option<&str>) -> Result<()> {
+        if spotify::uri_kind(uri) == Some("episode") {
+            return self.sp.play(None, Some(vec![uri.to_string()]), None).await;
         }
-        if uris.len() == 1 {
-            let album = self.sp.track(&uris[0]).await?["album"]["uri"].as_str().map(str::to_string);
-            if let Some(album) = album {
-                return self.sp.play(Some(&album), None, Some(json!({"uri": uris[0]}))).await;
-            }
-        }
-        // Start on the first 100, then append the rest while it plays.
-        let id = self.list_playlist().await?;
-        let (head, rest) = uris.split_at(uris.len().min(100));
-        let offset = match offset {
-            Some(u) if !head.contains(&u) => {
-                self.sp.playlist_replace(&id, &uris).await?;
-                return self.sp.play(Some(&format!("spotify:playlist:{id}")), None, Some(json!({"uri": u}))).await;
-            }
-            o => at(&o).unwrap_or(json!({"position": 0})),
+        let album = match album {
+            Some(a) => Some(a.to_string()),
+            None => self.sp.track(uri).await?["album"]["uri"].as_str().map(str::to_string),
         };
-        self.sp.playlist_replace(&id, head).await?;
-        self.sp.play(Some(&format!("spotify:playlist:{id}")), None, Some(offset)).await?;
-        self.sp.playlist_add(&id, rest).await
+        match album {
+            Some(a) => self.sp.play(Some(&a), None, Some(json!({"uri": uri}))).await,
+            None => self.play_tracks(vec![uri.to_string()], None).await,
+        }
     }
 
-    /// hum's private playlist for playing lists of tracks, kept by id in the state dir.
-    /// Made again if it was deleted or isn't the user's.
-    async fn list_playlist(&self) -> Result<String> {
+    /// Plays tracks as a list. A player that refuses lists (spotifyd) gets hum's own playlist
+    /// instead: the first 100 before playback starts, the rest appended in the background.
+    pub async fn play_tracks(&self, uris: Vec<String>, offset: Option<String>) -> Result<()> {
+        use std::sync::atomic::Ordering::Relaxed;
+        let generation = self.list_gen.fetch_add(1, Relaxed) + 1;
+        let at = |u: &Option<String>| u.as_ref().map(|u| json!({"uri": u}));
+        if !self.lists_refused.load(Relaxed) {
+            match self.sp.play(None, Some(uris.clone()), at(&offset)).await {
+                Err(e) if spotify::is_restricted(&e) && !uris.is_empty() => self.lists_refused.store(true, Relaxed),
+                other => return other,
+            }
+        }
+        let (head, rest) = uris.split_at(uris.len().min(100));
+        // An offset beyond the first 100 needs the whole list in place before playing.
+        let whole = offset.as_ref().is_some_and(|u| !head.contains(u));
+        let id = self.fill_list_playlist(if whole { &uris } else { head }).await?;
+        let offset = at(&offset).unwrap_or(json!({"position": 0}));
+        self.sp.play(Some(&format!("spotify:playlist:{id}")), None, Some(offset)).await?;
+        if !whole && !rest.is_empty() {
+            let (sp, gen_now, rest) = (self.sp.clone(), self.list_gen.clone(), rest.to_vec());
+            tokio::spawn(async move {
+                for chunk in rest.chunks(100) {
+                    if gen_now.load(Relaxed) != generation {
+                        return; // a newer list replaced this one
+                    }
+                    if let Err(e) = sp.playlist_add(&id, chunk).await {
+                        eprintln!("appending to hum's playlist: {e:#}");
+                        return;
+                    }
+                }
+            });
+        }
+        Ok(())
+    }
+
+    /// Puts `uris` in hum's private playlist (id kept in the state dir) and returns its id.
+    /// The playlist is made again only when Spotify says the old one is gone or not the user's.
+    async fn fill_list_playlist(&self, uris: &[String]) -> Result<String> {
         let file = paths::state_dir().join("list-playlist");
         if let Ok(id) = std::fs::read_to_string(&file) {
             let id = id.trim().to_string();
-            if let Ok(p) = self.sp.playlist(&id).await
-                && p["owner"]["id"].as_str() == Some(self.me_id().await?.as_str())
-            {
-                return Ok(id);
+            match self.sp.playlist_replace(&id, uris).await {
+                Ok(()) => return Ok(id),
+                Err(e) if spotify::is_gone(&e) => {}
+                Err(e) => return Err(e),
             }
         }
         let p = self
@@ -154,19 +187,35 @@ impl Core {
         std::fs::create_dir_all(paths::state_dir())?;
         std::fs::write(&file, &id)?;
         self.invalidate_playlists().await;
+        self.sp.playlist_replace(&id, uris).await?;
         Ok(id)
+    }
+
+    /// Liked Songs URIs, newest first (up to `LIKED_MAX`). One small request checks the cached
+    /// list: it's reused while the total and the newest song are unchanged.
+    async fn liked_uris(&self) -> Result<Vec<String>> {
+        let (total, head) = self.sp.liked_head().await?;
+        if let Some((t, h, uris)) = self.liked.lock().await.as_ref()
+            && *t == total
+            && *h == head
+        {
+            return Ok(uris.clone());
+        }
+        let uris: Vec<String> = self
+            .sp
+            .saved_tracks_all(LIKED_MAX)
+            .await?
+            .iter()
+            .filter_map(|i| i["track"]["uri"].as_str().filter(|u| u.starts_with("spotify:track:")).map(str::to_string))
+            .collect();
+        *self.liked.lock().await = Some((total, head, uris.clone()));
+        Ok(uris)
     }
 
     /// Plays Liked Songs (up to `LIKED_MAX`, newest first), fetched here so the list never
     /// reaches the agent. Returns how many.
     pub async fn play_liked(&self, shuffle: bool) -> Result<usize> {
-        let mut uris: Vec<String> = self
-            .sp
-            .saved_tracks_all(LIKED_MAX)
-            .await?
-            .iter()
-            .filter_map(|i| i["track"]["uri"].as_str().map(str::to_string))
-            .collect();
+        let mut uris = self.liked_uris().await?;
         if uris.is_empty() {
             bail!("no Liked Songs");
         }
@@ -221,7 +270,11 @@ impl Core {
                             self.sp.queue_add(&uri).await?;
                             Ok(Outcome::cmd(format!("Queued {label}")))
                         } else {
-                            commands::play_uri(self, &uri).await?;
+                            if kind == "track" {
+                                self.play_track(&uri, v["album"]["uri"].as_str()).await?;
+                            } else {
+                                commands::play_uri(self, &uri).await?;
+                            }
                             let what = if kind == "track" { String::new() } else { format!(" ({kind})") };
                             Ok(Outcome::cmd(format!("Playing {label}{what}")))
                         }
@@ -250,8 +303,10 @@ impl Core {
     /// The clear best search result for `play <q>` / `queue <q>`, if there is one.
     pub async fn search_match(&self, q: &str, tracks_only: bool) -> Result<Option<(Value, &'static str)>> {
         let types = if tracks_only { "track" } else { "track,artist,album" };
-        let res = self.sp.search(q, types, 5, 0).await?;
-        let mine = if tracks_only { vec![] } else { self.playlists().await.unwrap_or_default() };
+        let (res, mine) = tokio::join!(self.sp.search(q, types, 5, 0), async {
+            if tracks_only { vec![] } else { self.playlists().await.unwrap_or_default() }
+        });
+        let res = res?;
         Ok(commands::best_match(&res, &mine, q, tracks_only))
     }
 

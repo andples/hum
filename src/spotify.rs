@@ -16,7 +16,15 @@ pub struct Spotify {
     base: String,
     /// Substring of the device name to wake when nothing is active.
     pub preferred_device: std::sync::RwLock<String>,
+    /// Player state and devices, briefly: a command right after a poll or a completion reuses
+    /// them. Every player command clears both.
+    state_cache: std::sync::Mutex<Option<(std::time::Instant, Option<Value>)>>,
+    devices_cache: std::sync::Mutex<Option<(std::time::Instant, Vec<Value>)>>,
 }
+
+/// How long a fetched player state is reused.
+const STATE_TTL: Duration = Duration::from_millis(1500);
+const DEVICES_TTL: Duration = Duration::from_secs(3);
 
 #[derive(Debug)]
 pub struct ApiError {
@@ -43,19 +51,51 @@ pub fn is_restricted(e: &anyhow::Error) -> bool {
     e.downcast_ref::<ApiError>().is_some_and(|a| a.status == 403 && a.message.contains("Restriction violated"))
 }
 
+/// The thing asked for doesn't exist (any more) or isn't the user's to change.
+pub fn is_gone(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<ApiError>().is_some_and(|a| a.status == 404 || a.status == 403)
+}
+
 type Query<'a> = &'a [(&'a str, String)];
 
 impl Spotify {
     pub fn new(http: reqwest::Client, auth: Auth, preferred_device: String) -> Self {
         let base = std::env::var("HUM_SPOTIFY_API").unwrap_or_else(|_| API.to_string());
-        Self { http, auth, base, preferred_device: std::sync::RwLock::new(preferred_device) }
+        Self {
+            http,
+            auth,
+            base,
+            preferred_device: std::sync::RwLock::new(preferred_device),
+            state_cache: std::sync::Mutex::new(None),
+            devices_cache: std::sync::Mutex::new(None),
+        }
     }
 
-    /// One request. Retries once on 401 (refresh) and once on 429 (Retry-After ≤ 10 s).
+    /// Forget the cached player state and devices (after anything that changes them).
+    pub fn player_changed(&self) {
+        *self.state_cache.lock().unwrap() = None;
+        *self.devices_cache.lock().unwrap() = None;
+    }
+
+    /// One request. Retries once on 401 (refresh), once on 429 (Retry-After ≤ 10 s) and once on 5xx
+    /// (not POST).
     pub async fn req(&self, method: Method, path: &str, query: Query<'_>, body: Option<Value>) -> Result<Option<Value>> {
-        let url = if path.starts_with("http") { path.to_string() } else { format!("{}{}", self.base, path) };
+        // Paths carry ids from the model and MCP clients: no `..`, `?` or `#` smuggled in, and
+        // `next` links must stay on the API (they get the bearer token).
+        let url = if path.starts_with("http") {
+            if !path.starts_with(&self.base) {
+                bail!("refusing a link outside the Spotify API: {path}");
+            }
+            path.to_string()
+        } else {
+            if path.contains("..") || path.contains(['?', '#']) {
+                bail!("bad Spotify path: {path}");
+            }
+            format!("{}{}", self.base, path)
+        };
         let mut force = false;
         let mut waited = false;
+        let mut retried_5xx = false;
         loop {
             let token = self.auth.access_token(force).await?;
             let mut rb = self.http.request(method.clone(), &url).bearer_auth(&token).query(query);
@@ -83,6 +123,13 @@ impl Spotify {
                 }
                 tokio::time::sleep(Duration::from_secs(secs)).await;
                 waited = true;
+                continue;
+            }
+            // Spotify's gateway has brief outages ("503 no healthy upstream"). Retry once, except
+            // POST: appending twice would add tracks twice.
+            if status.is_server_error() && !retried_5xx && method != Method::POST {
+                retried_5xx = true;
+                tokio::time::sleep(Duration::from_millis(400)).await;
                 continue;
             }
             let text = resp.text().await?;
@@ -136,6 +183,7 @@ impl Spotify {
 
     /// Runs a player call; on "no active device" transfers to the preferred device and retries.
     async fn player(&self, method: Method, path: &str, query: Query<'_>, body: Option<Value>) -> Result<()> {
+        self.player_changed();
         match self.req(method.clone(), path, query, body.clone()).await {
             Ok(_) => Ok(()),
             Err(e) if is_no_device(&e) => {
@@ -152,6 +200,7 @@ impl Spotify {
 
     /// Transfers playback (paused) to the preferred device, or the only device. Returns its id.
     pub async fn wake_device(&self) -> Result<String> {
+        self.player_changed();
         let devices = self.devices().await?;
         let want = self.preferred_device.read().unwrap().to_lowercase();
         let pick = devices
@@ -160,7 +209,7 @@ impl Spotify {
             .or_else(|| if devices.len() == 1 { devices.first() } else { None })
             .ok_or_else(|| {
                 if devices.is_empty() {
-                    anyhow!("no Spotify devices online; start spotify_player (`spotify_player -d`) or open Spotify somewhere")
+                    anyhow!("no Spotify devices online; start hum's player (spotifyd) or open Spotify somewhere")
                 } else {
                     let names: Vec<&str> = devices.iter().filter_map(|d| d["name"].as_str()).collect();
                     anyhow!("nothing is playing; pick a device with `device <name>` ({})", names.join(", "))
@@ -172,15 +221,32 @@ impl Spotify {
         Ok(id)
     }
 
+    /// Player state, reused for `STATE_TTL`.
     pub async fn state(&self) -> Result<Option<Value>> {
-        self.req(Method::GET, "/me/player", &[("additional_types", "track,episode".into())], None).await
+        if let Some((at, v)) = self.state_cache.lock().unwrap().clone()
+            && at.elapsed() < STATE_TTL
+        {
+            return Ok(v);
+        }
+        let v = self.req(Method::GET, "/me/player", &[("additional_types", "track,episode".into())], None).await?;
+        *self.state_cache.lock().unwrap() = Some((std::time::Instant::now(), v.clone()));
+        Ok(v)
     }
 
+    /// Devices, reused for `DEVICES_TTL`.
     pub async fn devices(&self) -> Result<Vec<Value>> {
-        Ok(self.get("/me/player/devices", &[]).await?["devices"].as_array().cloned().unwrap_or_default())
+        if let Some((at, v)) = self.devices_cache.lock().unwrap().clone()
+            && at.elapsed() < DEVICES_TTL
+        {
+            return Ok(v);
+        }
+        let v = self.get("/me/player/devices", &[]).await?["devices"].as_array().cloned().unwrap_or_default();
+        *self.devices_cache.lock().unwrap() = Some((std::time::Instant::now(), v.clone()));
+        Ok(v)
     }
 
     pub async fn transfer(&self, device_id: &str, play: bool) -> Result<()> {
+        self.player_changed();
         self.req(Method::PUT, "/me/player", &[], Some(json!({"device_ids": [device_id], "play": play}))).await.map(|_| ())
     }
 
@@ -296,8 +362,14 @@ impl Spotify {
         .await
     }
 
+    /// How many Liked Songs there are and the newest one's URI: one small request.
+    pub async fn liked_head(&self) -> Result<(u64, String)> {
+        let v = self.get("/me/tracks", &[("limit", "1".into())]).await?;
+        Ok((v["total"].as_u64().unwrap_or(0), v["items"][0]["track"]["uri"].as_str().unwrap_or_default().to_string()))
+    }
+
     /// Up to `max` Liked Songs, newest first. After the first page (which gives the total) the
-    /// pages are read five at a time.
+    /// pages are read ten at a time.
     pub async fn saved_tracks_all(&self, max: usize) -> Result<Vec<Value>> {
         let page = |offset: Option<usize>| async move {
             match offset {
@@ -309,10 +381,10 @@ impl Spotify {
         let total = (first["total"].as_u64().unwrap_or(0) as usize).min(max);
         let mut out = first["items"].as_array().cloned().unwrap_or_default();
         let offsets: Vec<usize> = (50..total).step_by(50).collect();
-        for c in offsets.chunks(5) {
-            let at = |i: usize| c.get(i).copied();
-            let (a, b, d, e, f) = tokio::join!(page(at(0)), page(at(1)), page(at(2)), page(at(3)), page(at(4)));
-            for p in [a?, b?, d?, e?, f?].into_iter().flatten() {
+        for c in offsets.chunks(10) {
+            let at = |i: usize| page(c.get(i).copied());
+            let (a, b, d, e, f, g, h, i, j, k) = tokio::join!(at(0), at(1), at(2), at(3), at(4), at(5), at(6), at(7), at(8), at(9));
+            for p in [a?, b?, d?, e?, f?, g?, h?, i?, j?, k?].into_iter().flatten() {
                 out.extend(p["items"].as_array().cloned().unwrap_or_default());
             }
         }
