@@ -60,6 +60,55 @@ So walking away with AirPods sends the music to the empty room.
   = true`: on `com.apple.screenIsUnlocked`, if the phone is playing, transfer back to `hum`.
   Ask the owner before turning this on.
 
+**Safety setting: never fall back to the speakers.** The owner asked for this explicitly.
+It is separate from the walk-away feature and stays on even if walk-away is off.
+
+`spotify.headphones_left = "pause"`. This is the default; the other value, `"follow"`,
+keeps today's behaviour.
+- **A guarantee, not a best effort:** when headphones leave, music must not start or
+  continue on the Mac's speakers. If playback can't be passed to the phone, it stays
+  paused.
+- **Pause first, then try the phone.** This runs on the CoreAudio change itself, not after
+  the 1.5 s settle in `AudioOutputFollower.changed()`:
+  1. Read the old device's transport type. If it was Bluetooth, BluetoothLE or AirPlay
+     (headphones or a speaker that went away), and hum's player is the active device, send
+     `pause` straight away.
+  2. Only then call `handoff`.
+  3. `handoff` transfers to the away device with `play: true` only if that device is
+     listed, and leaves everything paused otherwise.
+  4. No step may resume on `hum`.
+- **No automatic resume on the speakers:**
+  - The follower's restart path must not send `device hum` or `play` after a "headphones
+    left" change.
+  - Today it does both when `playing` was true. That's the bug to remove.
+  - It may still restart spotifyd, so the player is ready for the next output, but paused.
+- **A daemon-side guard as well, in case the app misses the event** (the app crashed, or
+  the daemon is driven from elsewhere):
+  - The daemon keeps a `speakers_locked` flag, set by `handoff` or a new
+    `headphones_left` method.
+  - While it's set, the daemon refuses automatic resumes on hum's player: `play` with no
+    arguments sent by the app with `"record": false`, and the follower's calls.
+  - Any command the user issues clears it: a typed `play`, a hotkey, or a new
+    `play <x>`. The user choosing to play on the speakers is fine; only automatic playback
+    is blocked.
+- **spotifyd's own behaviour when its output device disappears is unverified.** It may
+  stop, error, or carry on through the new default output. Pausing on the event covers all
+  three. Confirm it live and note the result in DESIGN.md.
+- **Toast:** "Paused: headphones disconnected", or "Moved to iPhone".
+
+**Test:**
+- Unit-test the decision table:
+  - **Old output:** Bluetooth or AirPlay / built-in.
+  - **Player state:** hum active and playing / not.
+  - **Phone:** listed / not.
+  - **Setting:** pause / follow.
+- Unit-test the daemon guard: an automatic resume is refused; a user `play` clears the flag.
+- **Live:** play on `hum` through AirPods.
+  - Phone off or not listed: put the AirPods in their case. Expected: paused, silence from
+    the Mac, and the toast.
+  - Phone listed: repeat. Expected: playback continues on the phone.
+  - Read the millisecond log for the time from the CoreAudio event to the pause request.
+
 **Risks and unknowns (test first):**
 - **Is the iPhone listed when idle?** On 2026-12-07 it was listed while playing. iOS Spotify
   drops off the device list some time after it goes to the background. That's why the
