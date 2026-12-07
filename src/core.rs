@@ -346,6 +346,7 @@ impl Core {
                 let n = self.play_liked(t.shuffle).await?;
                 Outcome::cmd(format!("{} Liked Songs ({n})", if t.shuffle { "Shuffling" } else { "Playing" }))
             }
+            "play_album" | "play_artist" if t.query.is_empty() => return Ok(None),
             "play_album" => {
                 // The device list (for takeover) loads while the search runs.
                 let (res, _) = tokio::join!(self.sp.search(&t.query, "album", 5, 0), self.sp.devices());
@@ -367,7 +368,7 @@ impl Core {
                 Outcome::cmd(format!("Shuffling {}", a["name"].as_str().unwrap_or("?")))
             }
             "like_song" => {
-                if t.query.is_empty() {
+                if t.query.is_empty() || commands::is_current(&t.query.to_lowercase()) {
                     return commands::execute(self, Cmd::Like).await.map(Some);
                 }
                 let res = self.sp.search(&t.query, "track", 5, 0).await?;

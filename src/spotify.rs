@@ -242,8 +242,15 @@ impl Spotify {
     /// Transfers playback (paused) to the preferred device, or the only device. Returns its id.
     pub async fn wake_device(&self) -> Result<String> {
         self.player_changed();
-        let devices = self.devices().await?;
+        let mut devices = self.devices().await?;
         let want = self.preferred_device.read().unwrap().to_lowercase();
+        // The preferred player may have dropped off the list (spotifyd after sleep): restart it.
+        if !want.is_empty()
+            && !devices.iter().any(|d| d["name"].as_str().unwrap_or("").to_lowercase().contains(&want))
+            && let Ok(Some(d)) = self.restart_player().await
+        {
+            devices.push(d);
+        }
         let pick = devices
             .iter()
             .find(|d| !want.is_empty() && d["name"].as_str().unwrap_or("").to_lowercase().contains(&want))

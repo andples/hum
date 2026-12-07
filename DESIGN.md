@@ -121,6 +121,9 @@ src/
   mcp.rs       stdio MCP server
   ipc.rs       socket protocol types + client
   daemon.rs    socket server, agent memory, caches
+  player.rs    the poller that pushes player state to subscribers
+  permit.rs    which destructive tools a run may use
+  skills.rs    skill files, `run:` flags
 ```
 
 ## Milestones

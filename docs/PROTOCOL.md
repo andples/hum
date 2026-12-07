@@ -210,16 +210,22 @@ args: (album) [repeat] [shuffle]
 Find the album the user names and play it from the first track. ...
 ```
 
-`play album damn shuffle` sends the body, the input list and the typed text to the agent,
-which maps the text onto the inputs. `(x)` is required, `[x]` optional. `{{input}}` in the
+`run: <built-in>` (`play_liked`, `play_album`, `play_artist`, `like_song`) runs code instead
+of the agent and replies like a fixed command; when it can't tell what was meant, the skill
+goes to the agent. `allow: [remove, unlike, public]` lets a skill run by name use those
+destructive tools (docs/SKILLS.md). Otherwise `play album damn shuffle` sends the body, the
+input list and the typed text to the agent, which maps the text onto the inputs. `(x)` is required, `[x]` optional. `{{input}}` in the
 body is replaced with the typed text. A skill with a required input fails without text.
 
 `Skill`:
 
 ```json
 {"name": "play album", "file": "play_album", "description": "Play an album", "args": "(album) [repeat] [shuffle]",
- "params": [{"name": "album", "optional": false}, {"name": "repeat", "optional": true}]}
+ "params": [{"name": "album", "optional": false}, {"name": "repeat", "optional": true}],
+ "run": "play_album"}
 ```
+
+`run` and `allow` (a list) appear only when the skill has them.
 
 ## History
 
@@ -261,7 +267,8 @@ cached tokens too.
 | `pause` / `stop` | pause |
 | `next` / `skip` / `n` | next track |
 | `prev` / `back` / `p` | previous track |
-| `like` / `unlike` | save or remove the current track in Liked Songs |
+| `like` / `unlike` | save or remove the current track in Liked Songs (`like this song`, `like it` too) |
+| `like <song>` | like a song by name (the clear best track match; unclear goes to the agent) |
 | `shuffle [on\|off]` | toggle or set |
 | `repeat [off\|context\|track]` | cycle or set (`one`, `all` also work) |
 | `vol N` / `vol +N` / `vol -N` / `vol +` / `vol -` / `mute` | volume. Bare `+`/`-` uses `spotify.volume_step` |

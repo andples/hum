@@ -78,7 +78,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         client.onConnection = { [weak self] up in
             guard let self else { return }
             self.s.connected = up
-            if up { self.loadKeys() }
+            // `subscribe` also runs from `connect`; this covers a reconnect after it gave up.
+            if up { self.loadKeys(); self.subscribe() }
         }
 
         s.$theme.removeDuplicates().sink { [weak self] t in

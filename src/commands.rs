@@ -128,6 +128,7 @@ pub fn parse(input: &str) -> Option<Cmd> {
         ("prev" | "previous" | "back" | "p", "") => Cmd::Prev,
         ("like" | "save" | "heart", "") => Cmd::Like,
         ("unlike" | "unsave" | "unheart", "") => Cmd::Unlike,
+        ("like" | "heart", a) if is_current(a) => Cmd::Like,
         ("like" | "heart", _) => Cmd::LikeSearch(arg.to_string()),
         ("shuffle", "") => Cmd::Shuffle(None),
         ("shuffle", "on" | "true" | "yes") => Cmd::Shuffle(Some(true)),
@@ -439,6 +440,12 @@ const REFERENCE_WORDS: &[&str] = &[
     "it", "that", "those", "them", "these", "this", "the", "other", "one", "ones", "same", "again", "instead",
     "song", "songs", "track", "tracks", "album", "albums", "number", "no", "on", "list", "from", "of", "please",
 ];
+
+/// "this song", "it", "the current track": what's playing, not a title to search for.
+pub fn is_current(a: &str) -> bool {
+    let words: Vec<&str> = a.split_whitespace().collect();
+    !words.is_empty() && words.iter().all(|w| ["this", "it", "that", "current", "song", "track", "one", "the", "playing", "now"].contains(w))
+}
 
 /// `play <q>` / `queue <q>` / `like <q>` refers back to the agent's last reply.
 pub fn is_reference(q: &str) -> bool {
@@ -950,6 +957,9 @@ mod tests {
         assert_eq!(parse("play spotify:album:x"), Some(Cmd::PlayUri("spotify:album:x".into())));
         assert_eq!(parse("like"), Some(Cmd::Like));
         assert_eq!(parse("like HUMBLE kendrick"), Some(Cmd::LikeSearch("HUMBLE kendrick".into())));
+        for current in ["like this song", "like it", "like this", "Like the current track", "heart this one"] {
+            assert_eq!(parse(current), Some(Cmd::Like), "{current}");
+        }
         assert_eq!(
             parse("play https://open.spotify.com/track/abc?si=1"),
             Some(Cmd::PlayUri("spotify:track:abc".into()))

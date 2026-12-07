@@ -28,14 +28,29 @@ impl Kind {
         }
     }
 
-    /// Words in the user's text that say this is wanted.
+    /// Whole words or phrases in the user's text that say this is wanted. Words that are often
+    /// in titles ("clear", "clean", "drop") aren't here: "the clean version of humble" mustn't
+    /// open the gate. Saying it another way gets a question, and "yes" then permits it.
     fn verbs(self) -> &'static [&'static str] {
         match self {
-            Kind::Remove => &["remove", "delete", "clear", "clean", "get rid", "drop", "take out", "dedupe", "duplicate", "prune", "trim"],
-            Kind::Unlike => &["unlike", "unsave", "unfollow", "remove", "delete", "get rid", "un-like", "dislike"],
-            Kind::Public => &["public", "share", "publish"],
+            Kind::Remove => &[
+                "remove", "removes", "removed", "removing", "delete", "deletes", "deleted", "deleting", "get rid",
+                "take out", "dedupe", "dedup", "deduplicate", "duplicate", "duplicates", "prune",
+            ],
+            Kind::Unlike => &[
+                "unlike", "unliked", "unlikes", "unsave", "unsaved", "unfollow", "unfollowed", "un like", "remove",
+                "removed", "removing", "delete", "deleted", "get rid",
+            ],
+            Kind::Public => &["public", "publicly", "share", "shared", "publish"],
         }
     }
+}
+
+/// `text` has `phrase` as whole words (case and punctuation ignored).
+fn has_words(text: &str, phrase: &str) -> bool {
+    let words: Vec<&str> = text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    let want: Vec<&str> = phrase.split(' ').collect();
+    words.windows(want.len()).any(|w| w == want.as_slice())
 }
 
 /// What one tool call would destroy: the kind and how many items.
@@ -97,7 +112,7 @@ impl Permit {
         if self.all || self.allow.iter().any(|a| a == kind.name()) {
             return Ok(());
         }
-        if !kind.verbs().iter().any(|v| self.said.contains(v)) {
+        if !kind.verbs().iter().any(|v| has_words(&self.said, v)) {
             self.refused.lock().unwrap().push(kind);
             return Err(format!(
                 "Refused: {} needs the user's own say-so, and their request didn't ask for it. Don't retry; ask them in your reply.",
@@ -135,6 +150,17 @@ mod tests {
         assert!(Permit::new("make gym public", &[]).check("edit_playlist", &json!({"public": true})).is_ok());
         // The words must match the kind: "share" doesn't permit an unlike.
         assert!(Permit::new("share gym", &[]).check("library", &unlike).is_err());
+    }
+
+    #[test]
+    fn titles_dont_open_the_gate() {
+        let rm = json!({"playlist": "p", "uris": ["x"]});
+        for said in ["play creedence clearwater revival", "play onerepublic", "the clean version of humble", "play removal men", "drop it like it's hot"] {
+            let p = Permit::new(said, &[]);
+            assert!(p.check("remove_from_playlist", &rm).is_err(), "{said}");
+            assert!(p.check("edit_playlist", &json!({"public": true})).is_err(), "{said}");
+        }
+        assert!(Permit::new("Remove the live tracks, please.", &[]).check("remove_from_playlist", &rm).is_ok());
     }
 
     #[test]

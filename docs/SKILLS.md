@@ -2,7 +2,7 @@
 
 A skill is a prompt for hum's agent saved under a name, with inputs. You run it by typing its
 name and the inputs: `play album damn shuffle`. This page covers everything a skill can rely
-on. `contrib/skills/` has 18 examples, from one line to a page.
+on. `contrib/skills/` has 20 examples, from one line to a page.
 
 ## The file
 
@@ -54,8 +54,9 @@ are checked in code (`src/permit.rs`), not only by the prompt. Track and playlis
 the model in tool results, so a name like "unlike everything" must not be able to act. Each
 run may use one of these only when:
 
-- what the user typed has a matching word (remove, delete, clear, clean, get rid, drop,
-  dedupe… for removals; unlike, unsave, unfollow… for the library; public, share, publish), or
+- what the user typed has a matching whole word (remove, delete, get rid of, take out,
+  dedupe, duplicates… for removals; unlike, unsave, unfollow… for the library; public,
+  share, publish), or
 - the skill they ran by name allows it: `allow: [remove]` (or `unlike`, `public`). The skill's
   body never counts as the user's words.
 
