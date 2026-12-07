@@ -33,6 +33,15 @@ Working name. Rename freely.
     Switching to bare librespot wouldn't help; the fix would be in librespot-connect.
   - **Autoplay on** (`autoplay = true`): when a context ends, similar songs follow, as in
     Spotify's own apps. Music stops only when paused.
+- **Takeover** (`spotify.take_over`, on by default): new playback (`play <x>`, the agent,
+    skills) starts on `spotify.device`, even when the phone is the active device. Resume,
+    pause, next and volume act on the active device. A `device <x>` or the agent's
+    `transfer_playback` to another device keeps new playback there for two minutes.
+  - **spotifyd can go deaf.** After sleep or a network change it may lose its Spotify session
+    ("Error while connecting: Invalid state { WebSocket … }"), stay running and drop off the
+    device list. When the device isn't listed, takeover runs `spotify.player_restart`
+    (`launchctl kickstart -k …`) and waits up to 12 s for it. Measured: `play humble` 5.2 s
+    with the restart.
 - **Front ends:** a Mac menu-bar app (Swift) first. On Linux, Hyprland binds call
   `hum run …` until a front end exists.
 

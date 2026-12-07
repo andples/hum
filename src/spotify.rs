@@ -16,6 +16,15 @@ pub struct Spotify {
     base: String,
     /// Substring of the device name to wake when nothing is active.
     pub preferred_device: std::sync::RwLock<String>,
+    /// New playback (a context or tracks) starts on the preferred device, taking it over from
+    /// whatever is active (`spotify.take_over`).
+    pub take_over: std::sync::atomic::AtomicBool,
+    /// Shell command that restarts the preferred device's player when it isn't listed
+    /// (`spotify.player_restart`). Empty: never restart.
+    pub player_restart: std::sync::RwLock<String>,
+    /// When playback was last moved to a device on request (`device <x>`, the agent's
+    /// transfer). New playback stays there for `EXPLICIT_DEVICE` instead of being taken over.
+    explicit_transfer: std::sync::Mutex<Option<std::time::Instant>>,
     /// Player state and devices, briefly: a command right after a poll or a completion reuses
     /// them. Every player command clears both.
     state_cache: std::sync::Mutex<Option<(std::time::Instant, Option<Value>)>>,
@@ -30,6 +39,10 @@ const STATE_TTL: Duration = Duration::from_millis(1500);
 const DEVICES_TTL: Duration = Duration::from_secs(3);
 /// After a player command, state is read fresh for this long.
 const SETTLE: Duration = Duration::from_secs(3);
+/// After a requested transfer, new playback stays on that device this long.
+const EXPLICIT_DEVICE: Duration = Duration::from_secs(120);
+/// How long to wait for a restarted player to show up in the device list.
+const PLAYER_START: Duration = Duration::from_secs(12);
 
 #[derive(Debug)]
 pub struct ApiError {
@@ -71,10 +84,19 @@ impl Spotify {
             auth,
             base,
             preferred_device: std::sync::RwLock::new(preferred_device),
+            take_over: std::sync::atomic::AtomicBool::new(false),
+            player_restart: std::sync::RwLock::new(String::new()),
+            explicit_transfer: std::sync::Mutex::new(None),
             state_cache: std::sync::Mutex::new(None),
             devices_cache: std::sync::Mutex::new(None),
             settle_until: std::sync::Mutex::new(None),
         }
+    }
+
+    pub fn configure(&self, c: &crate::config::SpotifyConfig) {
+        *self.preferred_device.write().unwrap() = c.device.clone();
+        *self.player_restart.write().unwrap() = c.player_restart.clone();
+        self.take_over.store(c.take_over, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Forget the cached player state and devices (after anything that changes them).
@@ -223,9 +245,73 @@ impl Spotify {
                 }
             })?;
         let id = pick["id"].as_str().ok_or_else(|| anyhow!("device has no id"))?.to_string();
-        self.transfer(&id, false).await?;
+        self.move_to(&id, false).await?;
         tokio::time::sleep(Duration::from_millis(400)).await;
         Ok(id)
+    }
+
+    /// The preferred device, if it's listed. Fresh when `fresh` (devices change under us).
+    async fn preferred(&self, fresh: bool) -> Result<Option<Value>> {
+        let want = self.preferred_device.read().unwrap().to_lowercase();
+        if want.is_empty() {
+            return Ok(None);
+        }
+        if fresh {
+            *self.devices_cache.lock().unwrap() = None;
+        }
+        Ok(self.devices().await?.into_iter().find(|d| d["name"].as_str().unwrap_or("").to_lowercase().contains(&want)))
+    }
+
+    /// Runs `spotify.player_restart` and waits for the preferred device to be listed.
+    /// spotifyd can lose its Spotify session (after sleep or a network change) and stay running
+    /// without being a device; a restart brings it back.
+    pub async fn restart_player(&self) -> Result<Option<Value>> {
+        let cmd = self.player_restart.read().unwrap().clone();
+        if cmd.trim().is_empty() {
+            return Ok(None);
+        }
+        let run = tokio::process::Command::new("sh").arg("-c").arg(&cmd).stdin(std::process::Stdio::null()).kill_on_drop(true).output();
+        match tokio::time::timeout(Duration::from_secs(15), run).await {
+            Ok(Ok(o)) if o.status.success() => {}
+            Ok(Ok(o)) => bail!("spotify.player_restart failed: {}", String::from_utf8_lossy(&o.stderr).trim()),
+            Ok(Err(e)) => bail!("spotify.player_restart: {e}"),
+            Err(_) => bail!("spotify.player_restart took more than 15 s"),
+        }
+        let until = std::time::Instant::now() + PLAYER_START;
+        while std::time::Instant::now() < until {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            if let Some(d) = self.preferred(true).await? {
+                return Ok(Some(d));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The device new playback should go to, when that isn't the active one: the preferred
+    /// device (restarting its player if it has dropped off the list). None: play where it is.
+    async fn take_over_target(&self) -> Option<String> {
+        use std::sync::atomic::Ordering::Relaxed;
+        if !self.take_over.load(Relaxed) {
+            return None;
+        }
+        if self.explicit_transfer.lock().unwrap().is_some_and(|t| t.elapsed() < EXPLICIT_DEVICE) {
+            return None;
+        }
+        let dev = match self.preferred(false).await {
+            Ok(Some(d)) => Some(d),
+            Ok(None) => match self.restart_player().await {
+                Ok(d) => d,
+                Err(e) => {
+                    eprintln!("take over: {e:#}");
+                    None
+                }
+            },
+            Err(_) => None,
+        }?;
+        if dev["is_active"] == true {
+            return None;
+        }
+        dev["id"].as_str().map(str::to_string)
     }
 
     /// Player state, reused for `STATE_TTL`.
@@ -256,7 +342,14 @@ impl Spotify {
         Ok(v)
     }
 
+    /// Moves playback to a device on request: new playback then stays there for a while.
     pub async fn transfer(&self, device_id: &str, play: bool) -> Result<()> {
+        let preferred = self.preferred(false).await.ok().flatten().is_some_and(|d| d["id"] == device_id);
+        *self.explicit_transfer.lock().unwrap() = (!preferred).then(std::time::Instant::now);
+        self.move_to(device_id, play).await
+    }
+
+    async fn move_to(&self, device_id: &str, play: bool) -> Result<()> {
         self.player_changed();
         self.req(Method::PUT, "/me/player", &[], Some(json!({"device_ids": [device_id], "play": play}))).await.map(|_| ())
     }
@@ -274,6 +367,22 @@ impl Spotify {
             body.insert("offset".into(), o);
         }
         let body = if body.is_empty() { None } else { Some(Value::Object(body)) };
+        // New playback (not a resume) starts on this computer's player.
+        if body.is_some()
+            && let Some(id) = self.take_over_target().await
+        {
+            let q = [("device_id", id.clone())];
+            match self.player(Method::PUT, "/me/player/play", &q, body.clone()).await {
+                Ok(()) => return Ok(()),
+                // Some players only accept commands once active: move there, then play.
+                Err(e) if !is_restricted(&e) => {
+                    eprintln!("take over with device_id: {e:#}; transferring first");
+                    self.move_to(&id, false).await?;
+                    tokio::time::sleep(Duration::from_millis(400)).await;
+                }
+                Err(e) => return Err(e),
+            }
+        }
         self.player(Method::PUT, "/me/player/play", &[], body).await
     }
 

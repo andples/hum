@@ -63,6 +63,7 @@ impl Core {
             .build()?;
         let auth = Auth::new(cfg.spotify.client_id.clone(), paths::token_file(), http.clone());
         let sp = std::sync::Arc::new(Spotify::new(http, auth, cfg.spotify.device.clone()));
+        sp.configure(&cfg.spotify);
         Ok(Core {
             cfg: RwLock::new(cfg),
             sp,
@@ -82,7 +83,7 @@ impl Core {
 
     pub async fn reload(&self) -> Result<()> {
         let cfg = Config::load()?;
-        *self.sp.preferred_device.write().unwrap() = cfg.spotify.device.clone();
+        self.sp.configure(&cfg.spotify);
         *self.cfg.write().await = cfg;
         *self.api_key.lock().await = None;
         Ok(())

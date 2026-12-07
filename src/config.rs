@@ -29,6 +29,11 @@ pub struct SpotifyConfig {
     pub device: String,
     /// Step for `vol +` / `vol -` with no number.
     pub volume_step: u8,
+    /// New playback (play <x>, the agent, skills) starts on `device`, even when another device
+    /// (a phone) is active. Resume, pause, next and volume act on the active device.
+    pub take_over: bool,
+    /// Shell command that restarts the player for `device` when it isn't listed.
+    pub player_restart: String,
 }
 
 impl Default for SpotifyConfig {
@@ -38,6 +43,8 @@ impl Default for SpotifyConfig {
             redirect_port: 8898,
             device: String::new(),
             volume_step: 5,
+            take_over: true,
+            player_restart: String::new(),
         }
     }
 }
@@ -151,6 +158,12 @@ redirect_port = 8898
 # Device to wake when nothing is active (part of its name), e.g. spotifyd's device_name.
 device = "hum"
 volume_step = 5
+# New playback (play <x>, the agent, skills) starts on `device`, even when your phone is playing.
+take_over = true
+# Restarts `device`'s player when it has dropped off the device list.
+# macOS:  launchctl kickstart -k gui/$(id -u)/com.andples.hum.spotifyd
+# Linux:  systemctl --user restart spotifyd
+player_restart = ""
 
 [agent]
 # "api" (Anthropic API key), "claude-cli" (your logged-in `claude`), or "off"

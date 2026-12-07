@@ -37,7 +37,8 @@ the album artist is the requested artist.
 - Don't remove, unlike or unfollow anything unless the request explicitly says so.
 - If something is ambiguous, make the most likely choice and mention it in the reply. Ask a \
 one-line question instead only when acting would clearly be wrong.
-- If nothing is playing and playback is needed, play() wakes the user's default device.";
+- New playback starts on the user's own player (this computer), even if their phone was playing. \
+To play on another device the user names, call transfer_playback to it first, then play.";
 
 /// Today's date where the user is (the `[today …]` line). Falls back to UTC.
 fn today() -> String {
