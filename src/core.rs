@@ -32,6 +32,10 @@ pub struct Core {
     pub volume: Mutex<Option<(Instant, i64)>>,
     pub history: History,
     pub usage: usage::Log,
+    /// For the Anthropic API: one client, so connections and TLS are reused between runs.
+    pub anthropic: reqwest::Client,
+    /// The API key from `agent.api_key_cmd`, kept after the first run (cleared on reload and 401).
+    pub api_key: Mutex<Option<String>>,
 }
 
 #[derive(Default)]
@@ -58,6 +62,8 @@ impl Core {
             playlists: Mutex::new(None),
             me: OnceCell::new(),
             convo: Mutex::new(Convo::default()),
+            anthropic: reqwest::Client::builder().timeout(Duration::from_secs(300)).build()?,
+            api_key: Mutex::new(None),
             volume: Mutex::new(None),
             history: History::default(),
             usage: usage::Log::default(),
@@ -68,6 +74,7 @@ impl Core {
         let cfg = Config::load()?;
         *self.sp.preferred_device.write().unwrap() = cfg.spotify.device.clone();
         *self.cfg.write().await = cfg;
+        *self.api_key.lock().await = None;
         Ok(())
     }
 
@@ -271,23 +278,35 @@ impl Core {
         };
         let mut spent = Tally::default();
         let done = |reply: String, spent: &Tally| Outcome { kind: "agent", message: reply, data: json!({"usage": spent.json()}) };
-        if backend == Backend::ClaudeCli {
-            let reply = agent::run_claude_cli(self, input, events, &mut spent).await?;
-            return Ok(done(reply, &spent));
+        match backend {
+            Backend::Off => bail!("agent is off (agent.backend = \"off\")"),
+            Backend::ClaudeCli => {
+                let reply = agent::run_claude_cli(self, input, events, &mut spent).await?;
+                return Ok(done(reply, &spent));
+            }
+            _ => {}
         }
+        // Before the lock: a key command that hangs mustn't hold up every later request.
+        let key = agent::api_key(self).await?;
         let mut convo = self.convo.lock().await;
         if convo.last.is_none_or(|t| t.elapsed() > memory) {
             convo.messages.clear();
         }
+        agent::compact(&mut convo.messages);
         let before = convo.messages.len();
-        match agent::run_api(self, &mut convo.messages, input, events, &mut spent).await {
+        match agent::run_api(self, &key, &mut convo.messages, input, events, &mut spent).await {
             Ok(reply) => {
                 convo.last = Some(Instant::now());
                 Ok(done(reply, &spent))
             }
             Err(e) => {
                 // Drop the half-finished turn so the next request starts from a valid history.
-                convo.messages.truncate(before);
+                // A 400 means the history itself was refused: start over.
+                if agent::is_bad_request(&e) {
+                    convo.messages.clear();
+                } else {
+                    convo.messages.truncate(before);
+                }
                 Err(e)
             }
         }

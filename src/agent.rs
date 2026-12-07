@@ -39,9 +39,19 @@ the album artist is the requested artist.
 one-line question instead only when acting would clearly be wrong.
 - If nothing is playing and playback is needed, play() wakes the user's default device.";
 
+/// Today's date where the user is (the `[today …]` line). Falls back to UTC.
 fn today() -> String {
-    let days = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64 / 86_400;
-    // Civil-from-days (Howard Hinnant).
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as libc::time_t;
+    // SAFETY: localtime_r writes only into `tm`, which outlives the call.
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    if !unsafe { libc::localtime_r(&now, &mut tm) }.is_null() {
+        return format!("{:04}-{:02}-{:02}", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday);
+    }
+    utc_day(now as i64 / 86_400)
+}
+
+/// Civil-from-days (Howard Hinnant).
+fn utc_day(days: i64) -> String {
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z - era * 146_097;
@@ -92,13 +102,33 @@ fn user_text(input: &str) -> String {
     format!("[today {}]\n{input}", today())
 }
 
-async fn api_key(core: &Core) -> Result<String> {
+/// The API key, from memory after the first run. `agent.api_key_cmd` gets 15 s and no stdin, so
+/// a keychain prompt can't hang the daemon.
+pub async fn api_key(core: &Core) -> Result<String> {
+    if let Some(k) = core.api_key.lock().await.clone() {
+        return Ok(k);
+    }
+    let key = read_api_key(core).await?;
+    *core.api_key.lock().await = Some(key.clone());
+    Ok(key)
+}
+
+async fn read_api_key(core: &Core) -> Result<String> {
     let (cmd, env) = {
         let c = core.cfg.read().await;
         (c.agent.api_key_cmd.clone(), c.agent.api_key_env.clone())
     };
     if !cmd.trim().is_empty() {
-        let out = tokio::process::Command::new("sh").arg("-c").arg(&cmd).output().await.context("running agent.api_key_cmd")?;
+        let run = tokio::process::Command::new("sh")
+            .arg("-c")
+            .arg(&cmd)
+            .stdin(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .output();
+        let out = tokio::time::timeout(Duration::from_secs(15), run)
+            .await
+            .map_err(|_| anyhow!("agent.api_key_cmd took more than 15 s"))?
+            .context("running agent.api_key_cmd")?;
         if !out.status.success() {
             bail!("agent.api_key_cmd failed: {}", String::from_utf8_lossy(&out.stderr).trim());
         }
@@ -146,8 +176,7 @@ pub fn request_body(model: &str, effort: &str, advisor: &str, system: &str, mess
 
 /// Runs the tool loop. Appends to `messages` (append-only: thinking blocks are passed back unchanged).
 /// Each model call is logged to the usage file; `spent` gets the run's total.
-pub async fn run_api(core: &Core, messages: &mut Vec<Value>, input: &str, events: Events<'_>, spent: &mut Tally) -> Result<String> {
-    let key = api_key(core).await?;
+pub async fn run_api(core: &Core, key: &str, messages: &mut Vec<Value>, input: &str, events: Events<'_>, spent: &mut Tally) -> Result<String> {
     let (model, effort, advisor) = {
         let c = core.cfg.read().await;
         (c.agent.model.clone(), c.agent.effort.clone(), c.agent.advisor.clone())
@@ -161,21 +190,15 @@ pub async fn run_api(core: &Core, messages: &mut Vec<Value>, input: &str, events
         betas.push("advisor-tool-2026-03-01");
     }
     let base = std::env::var("HUM_ANTHROPIC_BASE").unwrap_or_else(|_| "https://api.anthropic.com".into());
-    let http = reqwest::Client::builder().timeout(Duration::from_secs(300)).build()?;
+    let http = &core.anthropic;
 
     messages.push(json!({"role": "user", "content": [{"type": "text", "text": user_text(input)}]}));
     for _ in 0..MAX_STEPS {
-        let mut req = http
-            .post(format!("{base}/v1/messages"))
-            .header("x-api-key", &key)
-            .header("anthropic-version", API_VERSION)
-            .json(&request_body(&model, &effort, &advisor, &system, messages));
-        if !betas.is_empty() {
-            req = req.header("anthropic-beta", betas.join(","));
+        let body = request_body(&model, &effort, &advisor, &system, messages);
+        let (status, v) = send_with_retry(http, &base, key, &betas, &body).await?;
+        if status.as_u16() == 401 {
+            *core.api_key.lock().await = None;
         }
-        let resp = req.send().await.context("calling the Anthropic API")?;
-        let status = resp.status();
-        let v: Value = resp.json().await.context("reading the Anthropic API response")?;
         if v["usage"].is_object() {
             // A refusal fallback answers with another model; price what actually ran.
             let ran = v["model"].as_str().unwrap_or(&model);
@@ -193,6 +216,11 @@ pub async fn run_api(core: &Core, messages: &mut Vec<Value>, input: &str, events
         }
         let content = v["content"].clone();
         let stop = v["stop_reason"].as_str().unwrap_or("").to_string();
+        let calls_tool = content.as_array().into_iter().flatten().any(|b| b["type"] == "tool_use");
+        if stop == "max_tokens" && calls_tool {
+            // A cut-off tool call can't be answered; keeping it would break every follow-up.
+            bail!("the reply was too long and got cut off");
+        }
         messages.push(json!({"role": "assistant", "content": content}));
         match stop.as_str() {
             "tool_use" => {
@@ -215,6 +243,87 @@ pub async fn run_api(core: &Core, messages: &mut Vec<Value>, input: &str, events
         }
     }
     bail!("gave up after {MAX_STEPS} steps")
+}
+
+/// One model call, retried up to three times on 429, 5xx and 529 (overloaded), and on network
+/// errors. The body is read as text first, so a non-JSON error still says what happened.
+async fn send_with_retry(http: &reqwest::Client, base: &str, key: &str, betas: &[&str], body: &Value) -> Result<(reqwest::StatusCode, Value)> {
+    let mut wait = Duration::from_millis(800);
+    for attempt in 0..4 {
+        let mut req = http
+            .post(format!("{base}/v1/messages"))
+            .header("x-api-key", key)
+            .header("anthropic-version", API_VERSION)
+            .json(body);
+        if !betas.is_empty() {
+            req = req.header("anthropic-beta", betas.join(","));
+        }
+        let last = attempt == 3;
+        let resp = match req.send().await {
+            Ok(r) => r,
+            Err(e) if !last && (e.is_connect() || e.is_timeout()) => {
+                tokio::time::sleep(wait).await;
+                wait *= 2;
+                continue;
+            }
+            Err(e) => return Err(anyhow::Error::new(e).context("calling the Anthropic API")),
+        };
+        let status = resp.status();
+        let retry = matches!(status.as_u16(), 429 | 500 | 502 | 503 | 504 | 529);
+        if retry && !last {
+            let after = resp
+                .headers()
+                .get("retry-after")
+                .and_then(|h| h.to_str().ok())
+                .and_then(|s| s.parse::<u64>().ok())
+                .map(Duration::from_secs)
+                .filter(|d| *d <= Duration::from_secs(10));
+            tokio::time::sleep(after.unwrap_or(wait)).await;
+            wait *= 2;
+            continue;
+        }
+        let text = resp.text().await.context("reading the Anthropic API response")?;
+        let v = serde_json::from_str(&text).unwrap_or_else(|_| {
+            let cut: String = text.chars().take(200).collect();
+            json!({"error": {"message": cut}})
+        });
+        return Ok((status, v));
+    }
+    unreachable!("the last attempt returns")
+}
+
+/// The API refused the request itself (400): the conversation history is the likely cause.
+pub fn is_bad_request(e: &anyhow::Error) -> bool {
+    e.to_string().starts_with("Anthropic API 400")
+}
+
+/// Earlier requests' tool results longer than this are cut down before the next request.
+const KEEP_RESULT_CHARS: usize = 1500;
+/// Requests kept in the follow-up memory.
+const KEEP_REQUESTS: usize = 6;
+
+/// Keeps the follow-up memory small: earlier tool results become a stub (the replies and what
+/// the user asked stay), and only the last `KEEP_REQUESTS` requests are kept. Run before a new
+/// request is added, so the request in progress is never touched.
+pub fn compact(messages: &mut Vec<Value>) {
+    for m in messages.iter_mut().filter(|m| m["role"] == "user") {
+        for b in m["content"].as_array_mut().into_iter().flatten().filter(|b| b["type"] == "tool_result") {
+            let len = b["content"].as_str().map_or(0, str::len);
+            if len > KEEP_RESULT_CHARS {
+                b["content"] = json!(format!("[earlier result, {len} chars, dropped: run the tool again if needed]"));
+            }
+        }
+    }
+    // A request starts with a user message holding text (tool results are also user messages).
+    let starts: Vec<usize> = messages
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| m["role"] == "user" && m["content"].as_array().is_some_and(|c| c.iter().any(|b| b["type"] == "text")))
+        .map(|(i, _)| i)
+        .collect();
+    if starts.len() > KEEP_REQUESTS {
+        messages.drain(..starts[starts.len() - KEEP_REQUESTS]);
+    }
 }
 
 fn truncate(mut s: String) -> String {
@@ -322,6 +431,34 @@ mod tests {
         assert!(s.ends_with("\n- play liked [shuffle]: Play your Liked Songs"));
         assert!(!s.contains("body"));
         assert_eq!(skills_index(&[]), "");
+    }
+
+    #[test]
+    fn compact_stubs_old_results_and_keeps_recent_requests() {
+        let req = |t: &str| json!({"role": "user", "content": [{"type": "text", "text": t}]});
+        let big = "x".repeat(5000);
+        let mut m = vec![
+            req("one"),
+            json!({"role": "assistant", "content": [{"type": "tool_use", "id": "a", "name": "liked_tracks", "input": {}}]}),
+            json!({"role": "user", "content": [{"type": "tool_result", "tool_use_id": "a", "content": big}]}),
+            json!({"role": "assistant", "content": [{"type": "text", "text": "done"}]}),
+        ];
+        compact(&mut m);
+        let stub = m[2]["content"][0]["content"].as_str().unwrap();
+        assert!(stub.starts_with("[earlier result, 5000 chars"));
+        for i in 0..10 {
+            m.push(req(&format!("r{i}")));
+            m.push(json!({"role": "assistant", "content": [{"type": "text", "text": "ok"}]}));
+        }
+        compact(&mut m);
+        assert_eq!(m[0]["content"][0]["text"], format!("r{}", 10 - KEEP_REQUESTS));
+        assert_eq!(m.len(), KEEP_REQUESTS * 2);
+    }
+
+    #[test]
+    fn utc_day_known_dates() {
+        assert_eq!(utc_day(0), "1970-01-01");
+        assert_eq!(utc_day(20_794), "2026-12-07");
     }
 
     #[test]

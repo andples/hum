@@ -557,6 +557,7 @@ dependencies = [
  "base64 0.22.1",
  "clap",
  "dirs",
+ "libc",
  "rand 0.9.5",
  "reqwest",
  "serde",
