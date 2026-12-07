@@ -306,12 +306,19 @@ const KEEP_REQUESTS: usize = 6;
 /// Keeps the follow-up memory small: earlier tool results become a stub (the replies and what
 /// the user asked stay), and only the last `KEEP_REQUESTS` requests are kept. Run before a new
 /// request is added, so the request in progress is never touched.
+///
+/// A thinking block is signed against everything before it, so any change here would make the
+/// API refuse the next request (400 "bound to a different conversation"). When something
+/// changes, every thinking block goes too (removing all of them is allowed). Each result is
+/// stubbed once, so this happens rarely and the history stays append-only in between.
 pub fn compact(messages: &mut Vec<Value>) {
+    let mut changed = false;
     for m in messages.iter_mut().filter(|m| m["role"] == "user") {
         for b in m["content"].as_array_mut().into_iter().flatten().filter(|b| b["type"] == "tool_result") {
             let len = b["content"].as_str().map_or(0, str::len);
             if len > KEEP_RESULT_CHARS {
                 b["content"] = json!(format!("[earlier result, {len} chars, dropped: run the tool again if needed]"));
+                changed = true;
             }
         }
     }
@@ -324,7 +331,30 @@ pub fn compact(messages: &mut Vec<Value>) {
         .collect();
     if starts.len() > KEEP_REQUESTS {
         messages.drain(..starts[starts.len() - KEEP_REQUESTS]);
+        changed = true;
     }
+    if changed {
+        strip_thinking(messages);
+    }
+}
+
+/// Removes every `thinking` and `redacted_thinking` block. An assistant turn left empty keeps a
+/// placeholder, so the roles still alternate.
+pub fn strip_thinking(messages: &mut [Value]) {
+    for m in messages.iter_mut().filter(|m| m["role"] == "assistant") {
+        if let Some(c) = m["content"].as_array_mut() {
+            c.retain(|b| b["type"] != "thinking" && b["type"] != "redacted_thinking");
+            if c.is_empty() {
+                c.push(json!({"type": "text", "text": "(no reply)"}));
+            }
+        }
+    }
+}
+
+/// The API refused replayed thinking because the history before it changed.
+pub fn is_thinking_mismatch(e: &anyhow::Error) -> bool {
+    let s = e.to_string();
+    is_bad_request(e) && s.contains("thinking")
 }
 
 fn truncate(mut s: String) -> String {
@@ -454,6 +484,28 @@ mod tests {
         compact(&mut m);
         assert_eq!(m[0]["content"][0]["text"], format!("r{}", 10 - KEEP_REQUESTS));
         assert_eq!(m.len(), KEEP_REQUESTS * 2);
+    }
+
+    #[test]
+    fn compact_drops_thinking_only_when_it_changes_something() {
+        let think = json!({"type": "thinking", "thinking": "", "signature": "s"});
+        let mut m = vec![
+            json!({"role": "user", "content": [{"type": "text", "text": "one"}]}),
+            json!({"role": "assistant", "content": [think.clone(), {"type": "tool_use", "id": "a", "name": "search", "input": {}}]}),
+            json!({"role": "user", "content": [{"type": "tool_result", "tool_use_id": "a", "content": "short"}]}),
+            json!({"role": "assistant", "content": [think.clone(), {"type": "text", "text": "done"}]}),
+        ];
+        let before = m.clone();
+        compact(&mut m);
+        assert_eq!(m, before, "nothing to compact: history (and its thinking) untouched");
+        m[2]["content"][0]["content"] = json!("x".repeat(5000));
+        m.push(json!({"role": "user", "content": [{"type": "text", "text": "two"}]}));
+        m.push(json!({"role": "assistant", "content": [think.clone()]}));
+        compact(&mut m);
+        let kinds: Vec<&str> = m.iter().flat_map(|x| x["content"].as_array().unwrap()).filter_map(|b| b["type"].as_str()).collect();
+        assert!(!kinds.contains(&"thinking"));
+        assert_eq!(m[1]["content"][0]["type"], "tool_use");
+        assert_eq!(m[5]["content"][0]["text"], "(no reply)");
     }
 
     #[test]

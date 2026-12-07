@@ -353,7 +353,20 @@ impl Core {
         }
         agent::compact(&mut convo.messages);
         let before = convo.messages.len();
-        match agent::run_api(self, &key, &mut convo.messages, input, events, &mut spent).await {
+        let mut result = agent::run_api(self, &key, &mut convo.messages, input, events, &mut spent).await;
+        // The history was edited under a signed thinking block (it shouldn't be any more, but
+        // this keeps the memory if it happens): drop the thinking and try once more. Only when
+        // nothing ran yet, so no tool is called twice.
+        if let Err(e) = &result
+            && agent::is_thinking_mismatch(e)
+            && convo.messages.len() == before + 1
+        {
+            eprintln!("agent: {e:#}; retrying without earlier thinking");
+            convo.messages.truncate(before);
+            agent::strip_thinking(&mut convo.messages);
+            result = agent::run_api(self, &key, &mut convo.messages, input, events, &mut spent).await;
+        }
+        match result {
             Ok(reply) => {
                 convo.last = Some(Instant::now());
                 Ok(done(reply, &spent))
