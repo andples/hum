@@ -111,6 +111,28 @@ needs Spotify has since been done with the owner. This file is the current state
 - **Skills reach free text:** the system prompt lists them and the agent calls `skill(name)`.
   The claude-cli backend doesn't get the list.
 
+## Audit (2026-12-07, evening)
+Three read-only reviews (Rust security, Rust speed and cost, Swift app), then fixes in
+commits c1b618e..ea09ffc. Measured after:
+- `play humble` 1.8 s and `play <track uri>` 0.8 s end to end.
+- `play_liked` 4.5 s cold, 2.0 s warm (was 8 s); music starts before it returns.
+
+Open (proposed to the owner, not done):
+- **Deterministic routes:** `play liked` and `play album`/`play artist` with no model call
+  (a `run:` skill key or fixed commands). That's the 2–3 s left on those.
+- **Destructive-tool gate in code** (prompt injection from playlist/track names). It needs a
+  per-skill allow flag for `clean up` and `on repeat`.
+- **Daemon-owned player state, pushed to front ends** (protocol change). It would replace the
+  app's polling.
+- **Advisor policy.** It's ~3.5¢ a consult and the whole bill: off by default, opt in per skill?
+- **`cancel` for agent runs** (Esc could offer it).
+- **Token refresh lock across processes** (flock).
+- **Search ranking:** Spotify's top album for "humble" is now SAINt JHN's *Humble*, so the
+  exact-name rule prefers it over Kendrick's track.
+- **Smaller items:** timing in history/usage rows; a shared search cache for `complete` and
+  `run`; prewarm at daemon start; `reload` doesn't change the Spotify client id; Hyprland
+  export doesn't quote the binary path.
+
 ## Rules learned the hard way
 - **Crash reports** are in `~/Library/Logs/DiagnosticReports/Hum-*.ips`. They're JSON after
   the first line; read the faulting thread's frames.
