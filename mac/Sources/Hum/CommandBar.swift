@@ -30,6 +30,8 @@ final class BarModel: ObservableObject {
         /// An error's full text, behind Tab.
         var detail: String?
         var showDetail = false
+        /// It finished while the bar was closed: shown when the bar next opens.
+        var unseen = false
     }
 
     @Published var text = "" { didSet { if text != oldValue { textChanged() } } }
@@ -60,6 +62,12 @@ final class BarModel: ObservableObject {
     /// A fixed command finished: the bar closes and shows `message` as a toast.
     var commandDone: ((String, Bool) -> Void)?
     var close: (() -> Void)?
+    /// The bar is closed: a run's progress and result go here (the toast) instead.
+    var background: ((String, Toast.Style, Double) -> Void)?
+    /// The bar is open; a run carries on when it's closed (Esc, clicking away).
+    var isOpen = false
+    /// The bar opened on a run that was in the background: take its toast down.
+    var foreground: (() -> Void)?
 
     let client: HumClient
     /// The input the current `items` belong to.
@@ -85,6 +93,8 @@ final class BarModel: ObservableObject {
 
     private func bump() { layoutToken &+= 1 }
 
+    /// A fresh bar, except that a run still working, or one that finished while the bar was
+    /// closed, is shown again.
     func reset() {
         debounce?.cancel()
         text = ""
@@ -92,7 +102,7 @@ final class BarModel: ObservableObject {
         itemsFor = ""
         selected = nil
         historySel = nil
-        run = nil
+        if let r = run, r.working || r.unseen { run?.unseen = false } else { run = nil }
         editor = nil
         listening = false
         loadHistory()
@@ -226,7 +236,10 @@ final class BarModel: ObservableObject {
         run = Run(input: input)
         client.send("run", ["input": input], onEvent: { [weak self] event in
             guard let self, self.run?.input == input else { return }
-            if let d = (event["detail"] as? String) ?? (event["name"] as? String) { self.run?.steps.append(d) }
+            if let d = (event["detail"] as? String) ?? (event["name"] as? String) {
+                self.run?.steps.append(d)
+                if !self.isOpen { self.background?(d, .working, 0) }
+            }
         }) { result in
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
@@ -243,6 +256,13 @@ final class BarModel: ObservableObject {
                         self.run?.usage = outcome?.usage
                         self.run?.mono = outcome?.kind == "report"
                         self.run?.working = false
+                        if !self.isOpen {
+                            self.run?.unseen = true
+                            self.background?(message.isEmpty ? "Done" : message, .info, 6)
+                        }
+                    } else {
+                        // Replaced by something newer in the bar: its result goes to the toast.
+                        self.background?(message.isEmpty ? "Done" : message, .info, 6)
                     }
                 case .failure(let error):
                     if current {
@@ -250,6 +270,12 @@ final class BarModel: ObservableObject {
                         self.run?.message = "\(error)"
                         self.run?.failed = true
                         self.run?.working = false
+                        if !self.isOpen {
+                            self.run?.unseen = true
+                            self.background?("\(error)", .error, 4)
+                        }
+                    } else {
+                        self.background?("\(error)", .error, 4)
                     }
                 }
                 self.loadHistory()
@@ -401,7 +427,9 @@ final class CommandBar: NSObject, NSWindowDelegate {
     func toggle() { isVisible ? hide() : show() }
 
     func show(listening: Bool = false) {
+        model.isOpen = true
         model.reset()
+        if model.run != nil { model.foreground?() }
         model.listening = listening
         // Sol's placement (PanelManager.showWindow): centred, top edge 30% of the visible
         // height above the middle, on the front window's screen.
@@ -430,6 +458,11 @@ final class CommandBar: NSObject, NSWindowDelegate {
         panel.setIsVisible(false)
         if model.listening { model.stopListening?() }
         model.listening = false
+        // A run keeps going in the daemon; its progress and result move to the toast.
+        if model.isOpen, let r = model.run, r.working {
+            model.background?(r.steps.last ?? r.input, .working, 0)
+        }
+        model.isOpen = false
     }
 
     /// Keeps the top edge still while the list grows and shrinks.

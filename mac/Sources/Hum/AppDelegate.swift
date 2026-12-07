@@ -32,9 +32,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         bar.model.commandDone = { [weak self] message, failed in
             guard let self else { return }
             self.bar.hide()
-            if !message.isEmpty { self.toast.show(message, failed ? .error : .info, seconds: 1.6) }
+            // Empty: take down a working toast left by a run that went to the background.
+            if message.isEmpty { self.toast.dismiss() } else { self.toast.show(message, failed ? .error : .info, seconds: 1.6) }
             self.refreshStatus()
         }
+        bar.model.background = { [weak self] text, style, seconds in
+            self?.toast.show(text, style, seconds: seconds)
+        }
+        bar.model.foreground = { [weak self] in self?.toast.dismiss() }
         settingsWindow = SettingsWindow(socketPath: client.socketPath)
 
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
