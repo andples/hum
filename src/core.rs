@@ -460,7 +460,9 @@ impl Core {
         match backend {
             Backend::Off => bail!("agent is off (agent.backend = \"off\")"),
             Backend::ClaudeCli => {
-                let reply = agent::run_claude_cli(self, input, said, allow, events, &mut spent).await?;
+                let reply = tokio::time::timeout(agent::RUN_LIMIT, agent::run_claude_cli(self, input, said, allow, events, &mut spent))
+                    .await
+                    .unwrap_or_else(|_| Err(anyhow!("the agent took more than {} minutes", agent::RUN_LIMIT.as_secs() / 60)))?;
                 return Ok(done(reply, &spent));
             }
             _ => {}
@@ -473,7 +475,9 @@ impl Core {
         }
         agent::compact(&mut convo.messages);
         let before = convo.messages.len();
-        let mut result = agent::run_api(self, &key, &mut convo.messages, input, permit, events, &mut spent).await;
+        let mut result = tokio::time::timeout(agent::RUN_LIMIT, agent::run_api(self, &key, &mut convo.messages, input, permit, events, &mut spent))
+            .await
+            .unwrap_or_else(|_| Err(anyhow!("the agent took more than {} minutes", agent::RUN_LIMIT.as_secs() / 60)));
         // The history was edited under a signed thinking block (it shouldn't be any more, but
         // this keeps the memory if it happens): drop the thinking and try once more. Only when
         // nothing ran yet, so no tool is called twice.

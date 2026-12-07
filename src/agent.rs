@@ -15,6 +15,8 @@ use crate::usage::Tally;
 const API_VERSION: &str = "2026-10-21";
 const MAX_STEPS: usize = 40;
 const MAX_RESULT_CHARS: usize = 120_000;
+/// A whole agent run gives up after this (each model call alone may take up to 300 s).
+pub const RUN_LIMIT: std::time::Duration = std::time::Duration::from_secs(600);
 
 pub const SYSTEM: &str = "\
 You control the user's Spotify through tools. Requests come from a command bar or voice \
