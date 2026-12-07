@@ -52,6 +52,13 @@ Working name. Rename freely.
     (listed as "iPhone" while its Spotify app was in the background), and the follower's
     `play` refused. Not yet exercised with real AirPods, a lock or a lid close. What spotifyd
     does when its output device vanishes is still unverified; pausing first covers it.
+- **Headphones connected to two devices** (Sony WH-1000XM6, 2026-12-08): opening Spotify
+    on the iPhone takes the headphones' audio, even when the phone only shows "playing on
+    hum". hum keeps playing into a Mac output that is silent, and macOS can't tell. Pausing,
+    resuming and restarting spotifyd don't bring it back; closing the iPhone app does,
+    within seconds. The phone also appears in the device list at that moment. Separately,
+    reconnecting the phone to the headphones makes its Spotify take over playback; a new
+    play from the Mac takes it back (verified, with sound).
 - **Front ends:** a Mac menu-bar app (Swift) first. On Linux, Hyprland binds call
   `hum run …` until a front end exists.
 
