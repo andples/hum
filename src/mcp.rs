@@ -6,11 +6,25 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 use crate::core::Core;
+use crate::permit::Permit;
 use crate::tools;
 
 const PROTOCOL: &str = "2025-06-18";
 
+/// Destructive tools: everything with `HUM_MCP_DESTRUCTIVE=1` (the client asks the user, as
+/// Claude Code does), otherwise only what `HUM_MCP_SAID` (the user's words, set by hum's
+/// claude-cli backend) and `HUM_MCP_ALLOW` (a skill's `allow`, comma-separated) permit.
+fn permit_from_env() -> Permit {
+    if std::env::var("HUM_MCP_DESTRUCTIVE").is_ok_and(|v| v == "1") {
+        return Permit::all();
+    }
+    let said = std::env::var("HUM_MCP_SAID").unwrap_or_default();
+    let allow: Vec<String> = std::env::var("HUM_MCP_ALLOW").unwrap_or_default().split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+    Permit::new(&said, &allow)
+}
+
 pub async fn serve(core: &Core) -> Result<()> {
+    let permit = permit_from_env();
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
     let mut out = tokio::io::stdout();
     while let Some(line) = lines.next_line().await? {
@@ -18,7 +32,7 @@ pub async fn serve(core: &Core) -> Result<()> {
             continue;
         }
         let reply = match serde_json::from_str::<Value>(&line) {
-            Ok(msg) => handle(core, &msg).await,
+            Ok(msg) => handle(core, &msg, &permit).await,
             Err(e) => Some(json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": e.to_string()}})),
         };
         if let Some(r) = reply {
@@ -30,7 +44,7 @@ pub async fn serve(core: &Core) -> Result<()> {
 }
 
 /// One JSON-RPC message in, at most one reply out (notifications get none).
-pub async fn handle(core: &Core, msg: &Value) -> Option<Value> {
+pub async fn handle(core: &Core, msg: &Value, permit: &Permit) -> Option<Value> {
     let id = msg.get("id").cloned()?;
     let params = &msg["params"];
     let result = match msg["method"].as_str().unwrap_or("") {
@@ -51,7 +65,7 @@ pub async fn handle(core: &Core, msg: &Value) -> Option<Value> {
         "tools/call" => {
             let name = params["name"].as_str().unwrap_or("");
             let args = if params["arguments"].is_object() { params["arguments"].clone() } else { json!({}) };
-            Ok(match tools::call(core, name, &args).await {
+            Ok(match tools::call(core, name, &args, permit).await {
                 Ok(v) => json!({"content": [{"type": "text", "text": v.to_string()}], "isError": false}),
                 Err(e) => json!({"content": [{"type": "text", "text": format!("{e:#}")}], "isError": true}),
             })
@@ -72,16 +86,16 @@ mod tests {
     #[tokio::test]
     async fn protocol() {
         let core = Core::new(Config::default()).unwrap();
-        let init = handle(&core, &json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}})).await.unwrap();
+        let init = handle(&core, &json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}), &Permit::default()).await.unwrap();
         assert_eq!(init["result"]["protocolVersion"], "2025-03-26");
-        assert!(handle(&core, &json!({"jsonrpc":"2.0","method":"notifications/initialized"})).await.is_none());
-        let list = handle(&core, &json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})).await.unwrap();
+        assert!(handle(&core, &json!({"jsonrpc":"2.0","method":"notifications/initialized"}), &Permit::default()).await.is_none());
+        let list = handle(&core, &json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}), &Permit::default()).await.unwrap();
         let t0 = &list["result"]["tools"][0];
         assert!(t0["inputSchema"].is_object());
         assert!(t0.get("input_schema").is_none());
-        let bad = handle(&core, &json!({"jsonrpc":"2.0","id":3,"method":"nope"})).await.unwrap();
+        let bad = handle(&core, &json!({"jsonrpc":"2.0","id":3,"method":"nope"}), &Permit::default()).await.unwrap();
         assert_eq!(bad["error"]["code"], -32601);
-        let unknown = handle(&core, &json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"zzz"}})).await.unwrap();
+        let unknown = handle(&core, &json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"zzz"}}), &Permit::default()).await.unwrap();
         assert_eq!(unknown["result"]["isError"], true);
     }
 }

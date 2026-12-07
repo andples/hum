@@ -218,7 +218,8 @@ async fn expand_albums(core: &Core, albums: &[String]) -> Result<Vec<String>> {
 }
 
 /// Runs a tool. Errors become `is_error` tool results, so the model can recover.
-pub async fn call(core: &Core, name: &str, input: &Value) -> Result<Value> {
+pub async fn call(core: &Core, name: &str, input: &Value, permit: &crate::permit::Permit) -> Result<Value> {
+    permit.check(name, input).map_err(|e| anyhow!(e))?;
     let sp = &core.sp;
     let ok = || Ok(json!({"ok": true}));
     match name {

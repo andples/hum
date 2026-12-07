@@ -1,6 +1,7 @@
 ---
 description: Find duplicates in a playlist, and remove them if asked
 args: (playlist) [apply]
+allow: [remove]
 ---
 Check one of the user's own playlists (my_playlists, then playlist_tracks) for:
 - the same track added more than once (same URI);

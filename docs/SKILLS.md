@@ -47,6 +47,25 @@ When the built-in can't tell what was meant, the skill goes to the agent as usua
 body that does the job. Free text that the agent matches to the skill also uses the body.
 `like <song>` typed at the bar uses `like_song` too.
 
+## Destructive tools: `allow:`
+
+Removing tracks from a playlist, unliking/unsaving/unfollowing, and making a playlist public
+are checked in code (`src/permit.rs`), not only by the prompt. Track and playlist names reach
+the model in tool results, so a name like "unlike everything" must not be able to act. Each
+run may use one of these only when:
+
+- what the user typed has a matching word (remove, delete, clear, clean, get rid, drop,
+  dedupe… for removals; unlike, unsave, unfollow… for the library; public, share, publish), or
+- the skill they ran by name allows it: `allow: [remove]` (or `unlike`, `public`). The skill's
+  body never counts as the user's words.
+
+Otherwise the tool answers "Refused…" and the agent asks in its reply. A short "yes" next
+grants exactly what was refused. One run removes at most 200 items on the user's words alone;
+a skill's `allow` lifts that. `clean up` and `on repeat` use `allow: [remove]`.
+
+`hum mcp` (Claude Code, claude -p) refuses them too unless `HUM_MCP_DESTRUCTIVE=1` is set for
+a client that asks the user itself.
+
 ## What the agent receives
 
 `play album damn shuffle` sends this as the user's message:

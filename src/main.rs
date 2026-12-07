@@ -10,6 +10,7 @@ mod ipc;
 mod keys;
 mod mcp;
 mod paths;
+mod permit;
 mod skills;
 mod spotify;
 mod tools;

@@ -1,6 +1,7 @@
 ---
 description: Refresh a playlist of what you've played most this month
 args: [count]
+allow: [remove]
 ---
 Keep a private playlist named "hum · On Repeat" in sync with the user's most-played tracks of
 the last four weeks (top_items tracks short_term). Use [count] tracks, default 30, most played

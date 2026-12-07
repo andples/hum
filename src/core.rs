@@ -41,6 +41,8 @@ pub struct Core {
     lists_refused: std::sync::atomic::AtomicBool,
     /// Liked Songs URIs with the total and newest URI they were read at, reused while those match.
     liked: Mutex<Option<(u64, String, Vec<String>)>>,
+    /// Destructive kinds the last agent run was refused: a "yes" next permits these.
+    consent: Mutex<Vec<crate::permit::Kind>>,
     /// Bumped by every list play: a background append stops when a newer list replaces its own.
     list_gen: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
@@ -75,6 +77,7 @@ impl Core {
             lists_refused: std::sync::atomic::AtomicBool::new(false),
             liked: Mutex::new(None),
             list_gen: Default::default(),
+            consent: Mutex::new(Vec::new()),
             volume: Mutex::new(None),
             history: History::default(),
             usage: usage::Log::default(),
@@ -258,7 +261,11 @@ impl Core {
             {
                 return Ok(done);
             }
-            return to_agent(skills::prompt(&skill, typed)?).await;
+            if backend == Backend::Off {
+                bail!("agent is off (agent.backend = \"off\")");
+            }
+            // The permit sees what the user typed, never the skill's body.
+            return self.ask_as(&skills::prompt(&skill, typed)?, &input, &skill.allow, events).await;
         }
         // `/usage`, `/next`: a leading slash is allowed on fixed commands too.
         let slashed = input.starts_with('/');
@@ -417,6 +424,26 @@ impl Core {
 
     /// Sends text to the agent, keeping a short follow-up memory.
     pub async fn ask(&self, input: &str, events: Events<'_>) -> Result<Outcome> {
+        self.ask_as(input, input, &[], events).await
+    }
+
+    /// `input` goes to the model; `said` (what the user typed) and `allow` (the skill's) decide
+    /// which destructive tools the run may use.
+    pub async fn ask_as(&self, input: &str, said: &str, allow: &[String], events: Events<'_>) -> Result<Outcome> {
+        let mut permit = crate::permit::Permit::new(said, allow);
+        {
+            let mut consent = self.consent.lock().await;
+            if crate::permit::is_yes(said) && self.convo_live().await {
+                permit = permit.granting(&consent);
+            }
+            consent.clear();
+        }
+        let result = self.ask_permitted(input, said, allow, &permit, events).await;
+        *self.consent.lock().await = permit.refused();
+        result
+    }
+
+    async fn ask_permitted(&self, input: &str, said: &str, allow: &[String], permit: &crate::permit::Permit, events: Events<'_>) -> Result<Outcome> {
         let (memory, backend) = {
             let cfg = self.cfg.read().await;
             (Duration::from_secs(cfg.agent.memory_minutes * 60), cfg.agent.backend)
@@ -426,7 +453,7 @@ impl Core {
         match backend {
             Backend::Off => bail!("agent is off (agent.backend = \"off\")"),
             Backend::ClaudeCli => {
-                let reply = agent::run_claude_cli(self, input, events, &mut spent).await?;
+                let reply = agent::run_claude_cli(self, input, said, allow, events, &mut spent).await?;
                 return Ok(done(reply, &spent));
             }
             _ => {}
@@ -439,7 +466,7 @@ impl Core {
         }
         agent::compact(&mut convo.messages);
         let before = convo.messages.len();
-        let mut result = agent::run_api(self, &key, &mut convo.messages, input, events, &mut spent).await;
+        let mut result = agent::run_api(self, &key, &mut convo.messages, input, permit, events, &mut spent).await;
         // The history was edited under a signed thinking block (it shouldn't be any more, but
         // this keeps the memory if it happens): drop the thinking and try once more. Only when
         // nothing ran yet, so no tool is called twice.
@@ -450,7 +477,7 @@ impl Core {
             eprintln!("agent: {e:#}; retrying without earlier thinking");
             convo.messages.truncate(before);
             agent::strip_thinking(&mut convo.messages);
-            result = agent::run_api(self, &key, &mut convo.messages, input, events, &mut spent).await;
+            result = agent::run_api(self, &key, &mut convo.messages, input, permit, events, &mut spent).await;
         }
         match result {
             Ok(reply) => {
