@@ -44,6 +44,9 @@ pub struct Core {
     /// Set when headphones left or playback was handed off: automatic resumes (the Mac app's
     /// unrecorded `play`) are refused until the user issues any recorded command.
     pub speakers_locked: std::sync::atomic::AtomicBool,
+    /// What hum's player was playing when walking away moved or paused it: `come_back` with
+    /// reason "headphones" brings back only that, not something the user started on the phone.
+    handed: Mutex<Option<Handed>>,
     /// Player state pushed to front ends (`subscribe`).
     pub hub: crate::player::Hub,
     /// Destructive kinds the last agent run was refused: a "yes" next permits these.
@@ -84,6 +87,7 @@ impl Core {
             list_gen: Default::default(),
             consent: Mutex::new(Vec::new()),
             speakers_locked: Default::default(),
+            handed: Default::default(),
             hub: Default::default(),
             volume: Mutex::new(None),
             history: History::default(),
@@ -545,7 +549,7 @@ impl Core {
     pub async fn handoff(&self, reason: &str, was_playing: bool) -> Result<Value> {
         use std::sync::atomic::Ordering::Relaxed;
         let away = self.cfg.read().await.spotify.away_device.clone();
-        let (active, playing, _) = self.hum_playing().await?;
+        let (active, playing, st) = self.hum_playing().await?;
         let devices = if active && !away.is_empty() { self.sp.devices().await.unwrap_or_default() } else { vec![] };
         let target = devices.iter().find(|d| d["name"].as_str().unwrap_or("").to_lowercase().contains(&away.to_lowercase()) && !away.is_empty());
         let action = away_action(active, playing || was_playing, target.is_some());
@@ -572,34 +576,84 @@ impl Core {
         };
         if !message.is_empty() {
             self.history.add(&format!("handoff ({reason})"), "command", &message, vec![], Value::Null);
+            *self.handed.lock().await = st.as_ref().map(Handed::of);
         }
         Ok(json!({"action": action.name(), "message": message}))
     }
 
-    /// Back at the Mac (`spotify.return_on_unlock`): if `away_device` is playing, move it to hum.
-    pub async fn come_back(&self) -> Result<Value> {
+    /// Back at the Mac. `reason` "unlock" (`spotify.return_on_unlock`): if `away_device` is
+    /// playing, move it to hum. "headphones" (they reconnected to the Mac): only if what's
+    /// playing there is what walking away moved or paused, so music the user started on the
+    /// phone stays there.
+    pub async fn come_back(&self, reason: &str) -> Result<Value> {
+        let none = || Ok(json!({"action": "none", "message": ""}));
         let (away, want) = {
             let c = self.cfg.read().await;
             (c.spotify.away_device.to_lowercase(), c.spotify.device.to_lowercase())
         };
+        if away.is_empty() || want.is_empty() {
+            return none();
+        }
         self.sp.player_changed();
         let st = self.sp.state().await?;
-        let on_away = st.as_ref().is_some_and(|s| {
-            s["is_playing"] == true && !away.is_empty() && s["device"]["name"].as_str().unwrap_or("").to_lowercase().contains(&away)
-        });
-        if !on_away || want.is_empty() {
-            return Ok(json!({"action": "none", "message": ""}));
+        let Some(st) = st else { return none() };
+        let on_away = st["is_playing"] == true && st["device"]["name"].as_str().unwrap_or("").to_lowercase().contains(&away);
+        if !on_away {
+            return none();
+        }
+        if reason == "headphones" {
+            let handed = self.handed.lock().await.clone();
+            if !returns(handed.as_ref(), &Handed::of(&st)) {
+                return none();
+            }
         }
         let hum = self.sp.devices().await?.into_iter().find(|d| d["name"].as_str().unwrap_or("").to_lowercase().contains(&want));
-        let Some(hum) = hum else { return Ok(json!({"action": "none", "message": ""})) };
+        let Some(hum) = hum else { return none() };
         self.sp.transfer(hum["id"].as_str().unwrap_or_default(), true).await?;
         self.speakers_locked.store(false, std::sync::atomic::Ordering::Relaxed);
-        Ok(json!({"action": "moved", "message": format!("Back on {}", hum["name"].as_str().unwrap_or("hum"))}))
+        *self.handed.lock().await = None;
+        let message = format!("Back on {}", hum["name"].as_str().unwrap_or("hum"));
+        self.history.add(&format!("come back ({reason})"), "command", &message, vec![], Value::Null);
+        Ok(json!({"action": "moved", "message": message}))
     }
 
     pub async fn reset(&self) {
         *self.convo.lock().await = Convo::default();
     }
+}
+
+/// What hum's player was playing when walking away took it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Handed {
+    at: Instant,
+    context: String,
+    track: String,
+}
+
+impl Handed {
+    fn of(st: &Value) -> Handed {
+        Handed {
+            at: Instant::now(),
+            context: st["context"]["uri"].as_str().unwrap_or("").to_string(),
+            track: st["item"]["uri"].as_str().unwrap_or("").to_string(),
+        }
+    }
+}
+
+/// How long after walking away a reconnect still brings the music back.
+const HANDED_FOR: Duration = Duration::from_secs(12 * 3600);
+
+/// Headphones back: return only what walking away took (same context, or the same track when
+/// there's no context), and not after `HANDED_FOR`.
+pub fn returns(handed: Option<&Handed>, now: &Handed) -> bool {
+    let Some(h) = handed else { return false };
+    if now.at.duration_since(h.at) > HANDED_FOR {
+        return false;
+    }
+    if !h.context.is_empty() {
+        return h.context == now.context;
+    }
+    !h.track.is_empty() && h.track == now.track
 }
 
 /// What walking away does.
@@ -643,5 +697,18 @@ mod tests {
         assert_eq!(away_action(true, false, true), Away::Nothing);
         assert_eq!(away_action(false, true, true), Away::Nothing);
         assert_eq!(away_action(false, false, false), Away::Nothing);
+    }
+
+    #[test]
+    fn headphones_bring_back_only_what_was_taken() {
+        let h = |c: &str, t: &str| Handed { at: Instant::now(), context: c.into(), track: t.into() };
+        let took = h("spotify:album:damn", "spotify:track:humble");
+        assert!(returns(Some(&took), &h("spotify:album:damn", "spotify:track:dna")), "same album, later track");
+        assert!(!returns(Some(&took), &h("spotify:show:podcast", "spotify:episode:1")), "started on the phone");
+        assert!(!returns(None, &h("spotify:album:damn", "spotify:track:humble")), "nothing was handed off");
+        let bare = h("", "spotify:track:humble");
+        assert!(returns(Some(&bare), &h("", "spotify:track:humble")));
+        assert!(!returns(Some(&bare), &h("", "spotify:track:other")));
+        assert!(!returns(Some(&h("", "")), &h("", "")));
     }
 }

@@ -165,5 +165,28 @@ final class AwayTests: XCTestCase {
         XCTAssertTrue(s.returnOnUnlock)
         XCTAssertTrue(Away.Settings().handsOff(on: "sleep"))
         XCTAssertFalse(Away.Settings().handsOff(on: "lock"))
+        let h = Away.Settings(config: ["spotify": ["headphones": "WH-1000XM6", "reconnect_headphones": false]])
+        XCTAssertEqual(h.headphones, "WH-1000XM6")
+        XCTAssertFalse(h.reconnectHeadphones)
+        XCTAssertTrue(Away.Settings().reconnectHeadphones)
+    }
+
+    func testReconnect() {
+        let back = Away.Reconnect(idle: 3, locked: false, sinceDisconnect: 600, sinceAttempt: nil, heldOff: false)
+        XCTAssertTrue(Away.shouldReconnect(back))
+        var r = back; r.idle = 300
+        XCTAssertFalse(Away.shouldReconnect(r), "nobody at the Mac")
+        r = back; r.locked = true
+        XCTAssertFalse(Away.shouldReconnect(r))
+        r = back; r.sinceDisconnect = 20
+        XCTAssertFalse(Away.shouldReconnect(r), "just walked out of range")
+        r = back; r.sinceDisconnect = nil
+        XCTAssertTrue(Away.shouldReconnect(r), "with the phone since before the app started")
+        r = back; r.sinceAttempt = 10
+        XCTAssertFalse(Away.shouldReconnect(r))
+        r = back; r.heldOff = true
+        XCTAssertFalse(Away.shouldReconnect(r), "disconnected on purpose")
+        XCTAssertTrue(Away.deliberate(idleAtDisconnect: 1))
+        XCTAssertFalse(Away.deliberate(idleAtDisconnect: 40))
     }
 }

@@ -59,6 +59,13 @@ Working name. Rename freely.
     within seconds. The phone also appears in the device list at that moment. Separately,
     reconnecting the phone to the headphones makes its Spotify take over playback; a new
     play from the Mac takes it back (verified, with sound).
+- **Coming back** (`spotify.headphones`): an idle iPhone drops off Spotify's device list
+    within ~30 s (measured 2026-12-08, Background App Refresh on), so walking away usually
+    pauses rather than moves, and an earcup tap resumes on the phone. The headphones don't
+    reconnect to the Mac by themselves either. So the Mac app connects them (IOBluetooth
+    `openConnection`) while someone is at the Mac, and when they connect, `come_back` with
+    reason "headphones" brings back only the music walking away took. Its menu bar icon is
+    the headphones glyph while they're connected.
 - **Front ends:** a Mac menu-bar app (Swift) first. On Linux, Hyprland binds call
   `hum run …` until a front end exists.
 

@@ -193,8 +193,17 @@ The front end detects that the user left and tells the daemon. Config: `spotify.
   the user issues a recorded command, `run` with `"record": false` and input `play` or
   `toggle` is refused (answered with a `command` Outcome "Not resumed: headphones disconnected",
   and nothing plays). Any recorded `run` or `ask` unlocks.
-- **`come_back`** (on unlock, only with `return_on_unlock`): if `away_device` is playing, moves
-  it to hum's player.
+- **`come_back`** with `reason`: `"unlock"` (only with `return_on_unlock`): if `away_device`
+  is playing, moves it to hum's player. `"headphones"` (`spotify.headphones` connected to the
+  Mac again, after the player restarted on them): moves it only if it's what the last `handoff`
+  moved or paused (same context, or same track without one; within 12 h), so music started on
+  the phone stays there. Replies `{action: "moved"|"none", message}`.
+- **Headphones** (`spotify.headphones`, part of the Bluetooth name; `reconnect_headphones`,
+  default true): the Mac app shows them connected or not in its menu bar icon, and while
+  someone is at the Mac (unlocked, input in the last minute) connects them every 30 s when
+  they're paired but not connected, starting a minute after they dropped. A disconnect with
+  input in the 5 s before it was on purpose: no reconnecting until they connect again, or the
+  Mac is unlocked or wakes.
 
 ## Skills
 

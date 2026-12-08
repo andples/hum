@@ -43,6 +43,13 @@ pub struct SpotifyConfig {
     pub away_on: Vec<String>,
     /// On unlocking the Mac, move playback back from `away_device` to `device`.
     pub return_on_unlock: bool,
+    /// Your Bluetooth headphones (part of the name, e.g. "WH-1000XM6"). The Mac app shows
+    /// whether they're connected in the menu bar and, when they reconnect, brings back music
+    /// that walking away moved to `away_device`.
+    pub headphones: String,
+    /// While you're using the Mac, keep trying to connect `headphones` when they're paired but
+    /// not connected (they're with you, but stayed with the phone).
+    pub reconnect_headphones: bool,
 }
 
 impl Default for SpotifyConfig {
@@ -58,6 +65,8 @@ impl Default for SpotifyConfig {
             headphones_left: "pause".into(),
             away_on: vec!["headphones".into(), "sleep".into()],
             return_on_unlock: false,
+            headphones: String::new(),
+            reconnect_headphones: true,
         }
     }
 }
@@ -184,6 +193,9 @@ headphones_left = "pause"
 # What counts as walking away: "headphones", "lock", "sleep".
 away_on = ["headphones", "sleep"]
 return_on_unlock = false
+# Bluetooth headphones (part of the name): menu bar indicator, reconnect, music back on return.
+headphones = ""
+reconnect_headphones = true
 
 [agent]
 # "api" (Anthropic API key), "claude-cli" (your logged-in `claude`), or "off"

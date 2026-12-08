@@ -8,6 +8,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let client = HumClient()
     private(set) var bar: CommandBar!
     private var audioOutput: AudioOutputFollower!
+    let headphones = Headphones()
     private let toast = Toast()
     private let voice = Voice()
     private let hotkeys = Hotkeys()
@@ -73,6 +74,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         bar.model.stopListening = { [weak self] in self?.voice.stop() }
         audioOutput = AudioOutputFollower(client: client)
         audioOutput.toast = { [weak self] message in self?.toast.show(message, .info, seconds: 4) }
+        audioOutput.onSettings = { [weak self] s in self?.headphones.apply(s) }
+        headphones.onChange = { [weak self] _ in self?.updateIcon() }
+        headphones.onArrive = { [weak self] in self?.audioOutput.headphonesArrived() }
+        headphones.start()
         audioOutput.start()
 
         client.onConnection = { [weak self] up in
@@ -337,8 +342,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if now != playing { playing = now; updateIcon() }
     }
 
+    /// Headphones connected to the Mac (`spotify.headphones`): their glyph. Otherwise the note,
+    /// or a waveform while playing.
     private func updateIcon() {
-        statusItem.button?.image = menuBarIcon(playing ? "waveform" : "music.note", description: "hum")
+        let symbol = headphones.connected == true ? "headphones" : playing ? "waveform" : "music.note"
+        statusItem.button?.image = menuBarIcon(symbol, description: "hum")
     }
 
     @objc private func statusClicked() {

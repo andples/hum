@@ -234,7 +234,7 @@ async fn dispatch_inner(core: &Core, method: &str, params: &Value, events: &(dyn
         }
         "headphones_left" => core.headphones_left().await?,
         "handoff" => core.handoff(params["reason"].as_str().unwrap_or("away"), params["was_playing"] == true).await?,
-        "come_back" => core.come_back().await?,
+        "come_back" => core.come_back(params["reason"].as_str().unwrap_or("unlock")).await?,
         "skills" => json!(crate::skills::all()),
         "history" => json!(core.history.recent(params["limit"].as_u64().unwrap_or(50) as usize)),
         "complete" => json!({"items": commands::complete(core, &input()).await?}),

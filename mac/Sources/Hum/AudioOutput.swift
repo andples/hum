@@ -17,6 +17,8 @@ final class AudioOutputFollower {
     private let client: HumClient
     /// Shows a toast (set by the app delegate).
     var toast: ((String) -> Void)?
+    /// Called with the settings after each load (the headphones watcher uses them).
+    var onSettings: ((Away.Settings) -> Void)?
     private var pending: DispatchWorkItem?
     /// One restart at a time: a newer output change cancels the one in progress.
     private var restart: Task<Void, Never>?
@@ -58,7 +60,7 @@ final class AudioOutputFollower {
         client.send("config", nil, onEvent: nil) { [weak self] result in
             guard case .success(let v) = result, let cfg = v as? [String: Any] else { return }
             let s = Away.Settings(config: cfg)
-            DispatchQueue.main.async { self?.settings = s }
+            DispatchQueue.main.async { self?.settings = s; self?.onSettings?(s) }
         }
     }
 
@@ -141,7 +143,26 @@ final class AudioOutputFollower {
     private func unlocked() {
         guard settings.returnOnUnlock else { return }
         Task {
-            let r = (try? await client.call("come_back")) as? [String: Any]
+            let r = (try? await client.call("come_back", ["reason": "unlock"])) as? [String: Any]
+            if let m = r?["message"] as? String, !m.isEmpty { toast?(m) }
+        }
+    }
+
+    /// The headphones connected to the Mac again: once the player has restarted on them, bring
+    /// back the music walking away moved to the phone (the daemon checks it's the same music).
+    func headphonesArrived() {
+        Task {
+            // The output change settles (1.5 s) before the restart starts.
+            try? await Task.sleep(for: .seconds(3))
+            await restart?.value
+            let player = settings.player
+            for _ in 0..<20 {
+                let devices = (try? await client.call("devices")) as? [[String: Any]] ?? []
+                if devices.contains(where: { $0["name"] as? String == player }) { break }
+                try? await Task.sleep(for: .milliseconds(500))
+            }
+            let r = (try? await client.call("come_back", ["reason": "headphones"])) as? [String: Any]
+            debugLog("headphones back: \(r?["action"] as? String ?? "failed")")
             if let m = r?["message"] as? String, !m.isEmpty { toast?(m) }
         }
     }

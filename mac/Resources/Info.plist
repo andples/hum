@@ -12,6 +12,7 @@
 	<key>LSMinimumSystemVersion</key><string>14.0</string>
 	<key>LSUIElement</key><true/>
 	<key>NSHighResolutionCapable</key><true/>
+	<key>NSBluetoothAlwaysUsageDescription</key><string>Shows whether your headphones are connected and reconnects them.</string>
 	<key>NSMicrophoneUsageDescription</key><string>Voice commands.</string>
 	<key>NSSpeechRecognitionUsageDescription</key><string>Voice commands, transcribed on this Mac.</string>
 </dict>
