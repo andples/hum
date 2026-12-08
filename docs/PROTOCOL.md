@@ -204,6 +204,12 @@ The front end detects that the user left and tells the daemon. Config: `spotify.
   they're paired but not connected, starting a minute after they dropped. A disconnect with
   input in the 5 s before it was on purpose: no reconnecting until they connect again, or the
   Mac is unlocked or wakes.
+- **`make_room`** / **`give_back_room`**: the headphones refuse the Mac while the phone streams
+  to them. When a reconnect fails, the app calls `make_room` (at most every 5 minutes): if
+  `away_device` is playing what the last `handoff` took, it's paused (`{paused: true}`) and
+  the app tries once more. Connected: `come_back` `"headphones"` continues it on hum (a pause
+  from `make_room` in the last 2 minutes counts as playing). Refused again: `give_back_room`
+  resumes the phone.
 
 ## Skills
 

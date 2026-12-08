@@ -22,6 +22,13 @@ final class Headphones: NSObject {
     private var attemptAt: Date?
     private var attempting = false
     private var heldOff = false
+    private let client: HumClient
+    /// Last `make_room` (asked at most every 5 minutes), and whether the attempt in progress
+    /// follows a pause it made.
+    private var roomAskedAt: Date?
+    private var afterRoom = false
+
+    init(client: HumClient) { self.client = client }
 
     func start() {
         let dnc = DistributedNotificationCenter.default()
@@ -69,6 +76,7 @@ final class Headphones: NSObject {
         }
         if connected == false, now {
             heldOff = false
+            roomAskedAt = nil
             debugLog("headphones: connected")
             onArrive?()
         }
@@ -78,18 +86,46 @@ final class Headphones: NSObject {
                                sinceDisconnect: disconnectedAt.map { Date().timeIntervalSince($0) },
                                sinceAttempt: attemptAt.map { Date().timeIntervalSince($0) }, heldOff: heldOff)
         guard Away.shouldReconnect(r) else { return }
+        attempt(d)
+    }
+
+    private func attempt(_ d: IOBluetoothDevice) {
         attemptAt = Date()
         attempting = true
         // Asynchronous: `connectionComplete` is called on the main run loop.
         let status = d.openConnection(self)
-        if status != kIOReturnSuccess { attempting = false }
+        if status != kIOReturnSuccess { finished(ok: false) }
     }
 
     @objc nonisolated func connectionComplete(_ device: IOBluetoothDevice!, status: IOReturn) {
         MainActor.assumeIsolated {
-            attempting = false
             debugLog("headphones: reconnect \(status == kIOReturnSuccess ? "ok" : String(format: "failed 0x%08x", status))")
-            tick()
+            finished(ok: status == kIOReturnSuccess)
+        }
+    }
+
+    /// The headphones refuse the Mac while the phone streams to them. If the phone is playing
+    /// what walking away took, the daemon pauses it (`make_room`) and the Mac tries again; if
+    /// that fails too, the phone resumes (`give_back_room`).
+    private func finished(ok: Bool) {
+        attempting = false
+        let wasAfterRoom = afterRoom
+        afterRoom = false
+        if ok { tick(); return }
+        if wasAfterRoom {
+            Task { _ = try? await client.call("give_back_room"); debugLog("headphones: still refused; phone resumed") }
+            return
+        }
+        guard roomAskedAt.map({ Date().timeIntervalSince($0) >= 300 }) ?? true else { return }
+        roomAskedAt = Date()
+        Task {
+            let r = (try? await client.call("make_room")) as? [String: Any]
+            guard r?["paused"] as? Bool == true else { return }
+            debugLog("headphones: paused the phone to make room")
+            try? await Task.sleep(for: .seconds(1.5))
+            guard let d = device(), !d.isConnected(), !attempting else { return }
+            afterRoom = true
+            attempt(d)
         }
     }
 

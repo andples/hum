@@ -178,7 +178,7 @@ fn speakers_guard(core: &Core, method: &str, input: &str, recorded: bool) -> Res
 pub async fn dispatch(core: &Core, method: &str, params: &Value, events: &(dyn Fn(Value) + Send + Sync)) -> Result<Value> {
     let result = dispatch_inner(core, method, params, events).await;
     // Anything that may have changed the player: subscribers hear about it soon.
-    if matches!(method, "run" | "ask" | "headphones_left" | "handoff" | "come_back") {
+    if matches!(method, "run" | "ask" | "headphones_left" | "handoff" | "come_back" | "make_room" | "give_back_room") {
         core.hub.poke();
     }
     result
@@ -235,6 +235,8 @@ async fn dispatch_inner(core: &Core, method: &str, params: &Value, events: &(dyn
         "headphones_left" => core.headphones_left().await?,
         "handoff" => core.handoff(params["reason"].as_str().unwrap_or("away"), params["was_playing"] == true).await?,
         "come_back" => core.come_back(params["reason"].as_str().unwrap_or("unlock")).await?,
+        "make_room" => core.make_room().await?,
+        "give_back_room" => core.give_back_room().await?,
         "skills" => json!(crate::skills::all()),
         "history" => json!(core.history.recent(params["limit"].as_u64().unwrap_or(50) as usize)),
         "complete" => json!({"items": commands::complete(core, &input()).await?}),

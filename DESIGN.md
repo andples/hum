@@ -65,7 +65,9 @@ Working name. Rename freely.
     reconnect to the Mac by themselves either. So the Mac app connects them (IOBluetooth
     `openConnection`) while someone is at the Mac, and when they connect, `come_back` with
     reason "headphones" brings back only the music walking away took. Its menu bar icon is
-    the headphones glyph while they're connected.
+    the headphones glyph while they're connected. The XM6 refuses the Mac while the phone
+    streams to it and connects at once when the phone pauses (verified 2026-12-08), so hum
+    pauses the phone first when it's playing what walking away took (`make_room`).
 - **Front ends:** a Mac menu-bar app (Swift) first. On Linux, Hyprland binds call
   `hum run …` until a front end exists.
 

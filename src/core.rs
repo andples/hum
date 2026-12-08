@@ -47,6 +47,8 @@ pub struct Core {
     /// What hum's player was playing when walking away moved or paused it: `come_back` with
     /// reason "headphones" brings back only that, not something the user started on the phone.
     handed: Mutex<Option<Handed>>,
+    /// When `make_room` paused the phone so the headphones would accept the Mac.
+    room_made: Mutex<Option<Instant>>,
     /// Player state pushed to front ends (`subscribe`).
     pub hub: crate::player::Hub,
     /// Destructive kinds the last agent run was refused: a "yes" next permits these.
@@ -88,6 +90,7 @@ impl Core {
             consent: Mutex::new(Vec::new()),
             speakers_locked: Default::default(),
             handed: Default::default(),
+            room_made: Default::default(),
             hub: Default::default(),
             volume: Mutex::new(None),
             history: History::default(),
@@ -597,8 +600,10 @@ impl Core {
         self.sp.player_changed();
         let st = self.sp.state().await?;
         let Some(st) = st else { return none() };
-        let on_away = st["is_playing"] == true && st["device"]["name"].as_str().unwrap_or("").to_lowercase().contains(&away);
-        if !on_away {
+        let on_away = st["device"]["name"].as_str().unwrap_or("").to_lowercase().contains(&away);
+        // Paused by `make_room` a moment ago counts as playing there.
+        let room = self.room_made.lock().await.is_some_and(|t| t.elapsed() < ROOM_FOR);
+        if !on_away || !(st["is_playing"] == true || (reason == "headphones" && room)) {
             return none();
         }
         if reason == "headphones" {
@@ -612,9 +617,45 @@ impl Core {
         self.sp.transfer(hum["id"].as_str().unwrap_or_default(), true).await?;
         self.speakers_locked.store(false, std::sync::atomic::Ordering::Relaxed);
         *self.handed.lock().await = None;
+        *self.room_made.lock().await = None;
         let message = format!("Back on {}", hum["name"].as_str().unwrap_or("hum"));
         self.history.add(&format!("come back ({reason})"), "command", &message, vec![], Value::Null);
         Ok(json!({"action": "moved", "message": message}))
+    }
+
+    /// The headphones refuse a second connection while the phone streams to them (WH-1000XM6,
+    /// verified 2026-12-08). If the phone is playing what walking away took, pause it so the
+    /// Mac can connect; `come_back` then continues it on hum, or `give_back_room` resumes it.
+    pub async fn make_room(&self) -> Result<Value> {
+        let away = self.cfg.read().await.spotify.away_device.to_lowercase();
+        let no = || Ok(json!({"paused": false}));
+        if away.is_empty() {
+            return no();
+        }
+        self.sp.player_changed();
+        let Some(st) = self.sp.state().await? else { return no() };
+        let on_away = st["is_playing"] == true && st["device"]["name"].as_str().unwrap_or("").to_lowercase().contains(&away);
+        let handed = self.handed.lock().await.clone();
+        if !on_away || !returns(handed.as_ref(), &Handed::of(&st)) {
+            return no();
+        }
+        self.sp.pause().await?;
+        *self.room_made.lock().await = Some(Instant::now());
+        Ok(json!({"paused": true}))
+    }
+
+    /// The Mac still couldn't connect after `make_room`: resume the phone where it was.
+    pub async fn give_back_room(&self) -> Result<Value> {
+        let made = self.room_made.lock().await.take();
+        if !made.is_some_and(|t| t.elapsed() < ROOM_FOR) {
+            return Ok(json!({"resumed": false}));
+        }
+        self.sp.player_changed();
+        let paused = self.sp.state().await?.is_some_and(|s| s["is_playing"] != true);
+        if paused {
+            self.sp.play(None, None, None).await?;
+        }
+        Ok(json!({"resumed": paused}))
     }
 
     pub async fn reset(&self) {
@@ -642,6 +683,9 @@ impl Handed {
 
 /// How long after walking away a reconnect still brings the music back.
 const HANDED_FOR: Duration = Duration::from_secs(12 * 3600);
+
+/// How long a `make_room` pause waits for the headphones to connect to the Mac.
+const ROOM_FOR: Duration = Duration::from_secs(120);
 
 /// Headphones back: return only what walking away took (same context, or the same track when
 /// there's no context), and not after `HANDED_FOR`.
