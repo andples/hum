@@ -6,6 +6,14 @@ fn home() -> PathBuf {
     dirs::home_dir().expect("no home directory")
 }
 
+/// A leading `~/` is the home directory (for paths in the config).
+pub fn expand(p: &str) -> String {
+    match p.strip_prefix("~/") {
+        Some(rest) => home().join(rest).to_string_lossy().into_owned(),
+        None => p.to_string(),
+    }
+}
+
 /// `$HUM_CONFIG_DIR`, else `~/.config/hum` (also on macOS, on purpose).
 pub fn config_dir() -> PathBuf {
     if let Ok(d) = std::env::var("HUM_CONFIG_DIR") {

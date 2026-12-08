@@ -61,6 +61,7 @@ pub async fn serve(core: Arc<Core>) -> Result<()> {
     }
 
     tokio::spawn(crate::player::run(core.clone()));
+    tokio::spawn(crate::watchdog::run(core.clone()));
     loop {
         let stream = match listener.accept().await {
             Ok((s, _)) => s,

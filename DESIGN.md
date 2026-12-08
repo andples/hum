@@ -42,6 +42,11 @@ Working name. Rename freely.
     device list. When the device isn't listed, takeover runs `spotify.player_restart`
     (`launchctl kickstart -k …`) and waits up to 12 s for it. Measured: `play humble` 5.2 s
     with the restart.
+  - **spotifyd drops out mid-session.** librespot doesn't rebuild its session when Spotify's
+    server closes it: the buffered track plays out, the next track's audio key times out,
+    it decodes junk and exits, and launchd restarts it with nothing playing (2026-12-08: 25
+    closes, 13 crashes). The daemon reads `spotify.player_log` and, on those lines while hum
+    plays, restarts the player and resumes at the same track and position (`watchdog.rs`).
 - **Walking away** (PROTOCOL.md, "Walking away"): when headphones disconnect, the Mac app
     pauses hum's player on the CoreAudio event (`headphones_left`), then `handoff` moves
     playback to `spotify.away_device` (the iPhone) if it's listed, or leaves it paused. The

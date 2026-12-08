@@ -34,6 +34,9 @@ pub struct SpotifyConfig {
     pub take_over: bool,
     /// Shell command that restarts the player for `device` when it isn't listed.
     pub player_restart: String,
+    /// The player's log (e.g. spotifyd's launchd log). When it shows the player lost its
+    /// Spotify session while playing, hum restarts it (`player_restart`) and resumes there.
+    pub player_log: String,
     /// Where music goes when you walk away from the Mac (part of a device name, e.g. "iPhone").
     pub away_device: String,
     /// When headphones (Bluetooth, AirPlay) disconnect while hum plays: "pause" (never the
@@ -61,6 +64,7 @@ impl Default for SpotifyConfig {
             volume_step: 5,
             take_over: true,
             player_restart: String::new(),
+            player_log: String::new(),
             away_device: String::new(),
             headphones_left: "pause".into(),
             away_on: vec!["headphones".into(), "sleep".into()],
@@ -186,6 +190,8 @@ take_over = true
 # macOS:  launchctl kickstart -k gui/$(id -u)/com.andples.hum.spotifyd
 # Linux:  systemctl --user restart spotifyd
 player_restart = ""
+# The player's log: when it shows the player lost its Spotify session, restart it and resume.
+player_log = ""
 # Walking away: hand playback to this device (part of its name), e.g. "iPhone".
 away_device = ""
 # Headphones disconnect while hum plays: "pause" (never the speakers) or "follow".

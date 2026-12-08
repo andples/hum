@@ -405,6 +405,20 @@ impl Spotify {
         self.player(Method::PUT, "/me/player/play", &[], body).await
     }
 
+    /// Plays `track` at `position_ms` on `device_id`, in `context` when there is one (spotifyd
+    /// refuses lists, so no context means transferring, which keeps Spotify's own state).
+    pub async fn resume_at(&self, device_id: &str, context: &str, track: &str, position_ms: u64) -> Result<()> {
+        if !context.is_empty() && !track.is_empty() {
+            let body = json!({"context_uri": context, "offset": {"uri": track}, "position_ms": position_ms});
+            let q = [("device_id", device_id.to_string())];
+            match self.player(Method::PUT, "/me/player/play", &q, Some(body)).await {
+                Ok(()) => return Ok(()),
+                Err(e) => eprintln!("resume at position: {e:#}; transferring instead"),
+            }
+        }
+        self.move_to(device_id, true).await
+    }
+
     pub async fn pause(&self) -> Result<()> {
         self.player(Method::PUT, "/me/player/pause", &[], None).await
     }

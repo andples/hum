@@ -16,6 +16,7 @@ mod skills;
 mod spotify;
 mod tools;
 mod usage;
+mod watchdog;
 
 use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};

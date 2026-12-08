@@ -610,6 +610,29 @@ impl Core {
         Ok(json!({"action": "moved", "message": message}))
     }
 
+    /// The player lost its Spotify session (`watchdog`): if it was playing, restart it and
+    /// play on from the same track and position. Paused or another device: nothing.
+    pub async fn recover_player(&self, why: &str) -> Result<String> {
+        self.sp.player_changed();
+        let (active, playing, st) = self.hum_playing().await?;
+        let Some(st) = st.filter(|_| active && playing) else {
+            return Ok("not playing on hum; nothing to do".into());
+        };
+        let context = st["context"]["uri"].as_str().unwrap_or("").to_string();
+        let track = st["item"]["uri"].as_str().unwrap_or("").to_string();
+        let position = st["progress_ms"].as_u64().unwrap_or(0);
+        let t0 = Instant::now();
+        let Some(dev) = self.sp.restart_player().await? else {
+            bail!("player didn't come back after the restart");
+        };
+        self.sp.resume_at(dev["id"].as_str().unwrap_or_default(), &context, &track, position).await?;
+        self.hub.poke();
+        let name = st["item"]["name"].as_str().unwrap_or("track");
+        let message = format!("Player reconnected, resumed {name} ({:.1} s)", t0.elapsed().as_secs_f64());
+        self.history.add(&format!("watchdog ({why})"), "command", &message, vec![], Value::Null);
+        Ok(message)
+    }
+
     /// The headphones refuse a second connection while the phone streams to them (WH-1000XM6,
     /// verified 2026-12-08). If Spotify is playing on the phone, pause it so the Mac can
     /// connect; `come_back` then continues it on hum, or `give_back_room` resumes it.
