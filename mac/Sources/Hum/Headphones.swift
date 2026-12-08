@@ -105,7 +105,7 @@ final class Headphones: NSObject {
     }
 
     /// The headphones refuse the Mac while the phone streams to them. If the phone is playing
-    /// what walking away took, the daemon pauses it (`make_room`) and the Mac tries again; if
+    /// Spotify, the daemon pauses it (`make_room`) and the Mac tries again; if
     /// that fails too, the phone resumes (`give_back_room`).
     private func finished(ok: Bool) {
         attempting = false

@@ -195,9 +195,8 @@ The front end detects that the user left and tells the daemon. Config: `spotify.
   and nothing plays). Any recorded `run` or `ask` unlocks.
 - **`come_back`** with `reason`: `"unlock"` (only with `return_on_unlock`): if `away_device`
   is playing, moves it to hum's player. `"headphones"` (`spotify.headphones` connected to the
-  Mac again, after the player restarted on them): moves it only if it's what the last `handoff`
-  moved or paused (same context, or same track without one; within 12 h), so music started on
-  the phone stays there. Replies `{action: "moved"|"none", message}`.
+  Mac again, after the player restarted on them): the same, whatever is playing there.
+  Replies `{action: "moved"|"none", message}`.
 - **Headphones** (`spotify.headphones`, part of the Bluetooth name; `reconnect_headphones`,
   default true): the Mac app shows them connected or not in its menu bar icon, and while
   someone is at the Mac (unlocked, input in the last minute) connects them every 30 s when
@@ -206,7 +205,7 @@ The front end detects that the user left and tells the daemon. Config: `spotify.
   Mac is unlocked or wakes.
 - **`make_room`** / **`give_back_room`**: the headphones refuse the Mac while the phone streams
   to them. When a reconnect fails, the app calls `make_room` (at most every 5 minutes): if
-  `away_device` is playing what the last `handoff` took, it's paused (`{paused: true}`) and
+  Spotify is playing on `away_device`, it's paused (`{paused: true}`) and
   the app tries once more. Connected: `come_back` `"headphones"` continues it on hum (a pause
   from `make_room` in the last 2 minutes counts as playing). Refused again: `give_back_room`
   resumes the phone.
