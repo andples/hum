@@ -47,6 +47,10 @@ Working name. Rename freely.
     it decodes junk and exits, and launchd restarts it with nothing playing (2026-12-08: 25
     closes, 13 crashes). The daemon reads `spotify.player_log` and, on those lines while hum
     plays, restarts the player and resumes at the same track and position (`watchdog.rs`).
+  - **No audio cache.** spotifyd stores audio in `cache_path` itself, next to the login, and
+    librespot's `max_cache_size` limiter evicts any file under it by access time. Once the
+    cache filled (~1 GB), it deleted `credentials.json` and spotifyd crash-looped with "no
+    credentials found" (2026-12-08, 3000+ restarts). `no_audio_cache = true` removes the limiter.
 - **Walking away** (PROTOCOL.md, "Walking away"): when headphones disconnect, the Mac app
     pauses hum's player on the CoreAudio event (`headphones_left`), then `handoff` moves
     playback to `spotify.away_device` (the iPhone) if it's listed, or leaves it paused. The
