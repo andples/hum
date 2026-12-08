@@ -346,7 +346,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Headphones connected to the Mac (`spotify.headphones`): their glyph. Otherwise the note,
     /// or a waveform while playing.
     private func updateIcon() {
-        let symbol = headphones.connected == true ? "headphones" : playing ? "waveform" : "music.note"
+        let symbol = headphones?.connected == true ? "headphones" : playing ? "waveform" : "music.note"
         statusItem.button?.image = menuBarIcon(symbol, description: "hum")
     }
 
