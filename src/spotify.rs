@@ -78,6 +78,11 @@ pub fn is_gone(e: &anyhow::Error) -> bool {
     e.downcast_ref::<ApiError>().is_some_and(|a| a.status == 404 || a.status == 403)
 }
 
+/// Spotify refused the request itself (a bad offset, an album that can't play).
+pub fn is_bad_request(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<ApiError>().is_some_and(|a| a.status == 400)
+}
+
 type Query<'a> = &'a [(&'a str, String)];
 
 impl Spotify {
@@ -102,6 +107,7 @@ impl Spotify {
     pub fn configure(&self, c: &crate::config::SpotifyConfig) {
         *self.preferred_device.write().unwrap() = c.device.clone();
         *self.player_restart.write().unwrap() = c.player_restart.clone();
+        self.auth.set_client_id(&c.client_id);
         self.take_over.store(c.take_over, std::sync::atomic::Ordering::Relaxed);
     }
 
@@ -115,15 +121,15 @@ impl Spotify {
     /// One request. Retries once on 401 (refresh), once on 429 (Retry-After ≤ 10 s) and once on 5xx
     /// (not POST).
     pub async fn req(&self, method: Method, path: &str, query: Query<'_>, body: Option<Value>) -> Result<Option<Value>> {
-        // Paths carry ids from the model and MCP clients: no `..`, `?` or `#` smuggled in, and
+        // Paths carry ids from the model and MCP clients: no `..` (or `%2e%2e`), `?` or `#` smuggled in, and
         // `next` links must stay on the API (they get the bearer token).
         let url = if path.starts_with("http") {
-            if !path.starts_with(&self.base) {
+            if !path.strip_prefix(&self.base).is_some_and(|rest| rest.starts_with(['/', '?'])) {
                 bail!("refusing a link outside the Spotify API: {path}");
             }
             path.to_string()
         } else {
-            if path.contains("..") || path.contains(['?', '#']) {
+            if path.contains("..") || path.contains(['?', '#', '%', '\\']) {
                 bail!("bad Spotify path: {path}");
             }
             format!("{}{}", self.base, path)
@@ -775,6 +781,22 @@ pub fn slim_state(s: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn links_and_ids_stay_on_the_api() {
+        // No token file: anything that got past the checks would fail as "not logged in".
+        let http = reqwest::Client::new();
+        let auth = Auth::new(String::new(), std::env::temp_dir().join("hum-no-such-token.json"), http.clone());
+        let mut sp = Spotify::new(http, auth, String::new());
+        sp.base = API.into();
+        let why = async |path: &str| sp.get(path, &[]).await.unwrap_err().to_string();
+        assert!(why("https://api.spotify.com/v1.evil.invalid/x").await.starts_with("refusing a link"));
+        assert!(why("https://evil.invalid/v1/me").await.starts_with("refusing a link"));
+        for id in ["../me", "%2e%2e/me", "x?y=1", "x#y"] {
+            assert!(why(&format!("/albums/{id}")).await.starts_with("bad Spotify path"), "{id}");
+        }
+        assert!(why("https://api.spotify.com/v1/me/tracks?offset=50").await.starts_with("not logged in"));
+    }
 
     #[test]
     fn restriction_is_recognised() {

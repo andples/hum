@@ -42,10 +42,7 @@ impl History {
 
     fn rewrite(&self, entries: &[Value]) {
         let body: String = entries.iter().map(|e| format!("{e}\n")).collect();
-        let tmp = self.path.with_extension(format!("jsonl.tmp.{}", std::process::id()));
-        if std::fs::write(&tmp, body).is_ok() {
-            let _ = std::fs::rename(&tmp, &self.path);
-        }
+        let _ = paths::write_private(&self.path, body.as_bytes());
     }
 
     /// Records one run. `kind` is command | agent | error; `tools` are the agent's steps.
@@ -98,5 +95,18 @@ mod tests {
         assert_eq!(again[0]["input"], "make a playlist");
         assert_eq!(again[0]["tools"][0], "search");
         assert_eq!(again[1]["kind"], "command");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stays_private_after_a_trim() {
+        use std::os::unix::fs::PermissionsExt;
+        let p = std::env::temp_dir().join(format!("hum-history-trim-{}.jsonl", std::process::id()));
+        std::fs::write(&p, "{\"input\":\"x\"}\n".repeat(KEEP * 2 + 1)).unwrap();
+        assert_eq!(History::at(p.clone()).recent(KEEP * 3).len(), KEEP);
+        let mode = std::fs::metadata(&p).unwrap().permissions().mode() & 0o777;
+        let lines = std::fs::read_to_string(&p).unwrap().lines().count();
+        std::fs::remove_file(&p).unwrap();
+        assert_eq!((mode, lines), (0o600, KEEP));
     }
 }

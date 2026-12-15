@@ -32,7 +32,7 @@ pub fn summary(full: &str) -> String {
     if l.contains("claude exited") || l.starts_with("claude:") || l.contains("agent.claude_path") {
         return "Claude CLI failed".into();
     }
-    if l.contains("not logged in to spotify") || l.contains("token refresh failed") || l.contains("client_id is not set") {
+    if l.contains("not logged in to spotify") || l.contains("token refresh failed") || l.contains("client_id is not set") || l.contains("set spotify.client_id") {
         return "Spotify login needed".into();
     }
     if l.contains("spotify rate limit") {

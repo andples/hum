@@ -57,6 +57,29 @@ pub fn append_line(path: &std::path::Path, line: &str) -> std::io::Result<()> {
     opts.open(path)?.write_all(format!("{line}\n").as_bytes())
 }
 
+/// Replaces a file in one step (temp file, then rename), private (0600) from the first byte.
+/// The temp file is named per process, so two writers never rename each other's half-written one.
+pub fn write_private(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    if let Some(dir) = path.parent() {
+        create_private_dir(dir)?;
+    }
+    let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
+    // A leftover from a crashed process with the same id could have other permissions.
+    let _ = std::fs::remove_file(&tmp);
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut f = opts.open(&tmp)?;
+    f.write_all(data)?;
+    f.sync_all()?;
+    std::fs::rename(&tmp, path)
+}
+
 /// Creates a folder (and parents) readable only by the user, when it doesn't exist yet.
 pub fn create_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
     if dir.is_dir() {

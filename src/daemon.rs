@@ -34,7 +34,12 @@ pub async fn serve(core: Arc<Core>) -> Result<()> {
         }
         std::fs::remove_file(&path)?;
     }
-    let listener = UnixListener::bind(&path).with_context(|| format!("binding {}", path.display()))?;
+    // Private from the moment it exists: the umask covers the gap before the chmod.
+    // SAFETY: umask only sets the process's file mode mask; nothing else is creating files yet.
+    let mask = unsafe { libc::umask(0o177) };
+    let listener = UnixListener::bind(&path);
+    unsafe { libc::umask(mask) };
+    let listener = listener.with_context(|| format!("binding {}", path.display()))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

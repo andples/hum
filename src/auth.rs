@@ -56,7 +56,7 @@ fn now() -> u64 {
 }
 
 pub struct Auth {
-    client_id: String,
+    client_id: std::sync::RwLock<String>,
     path: PathBuf,
     http: reqwest::Client,
     cached: Mutex<Option<Tokens>>,
@@ -65,11 +65,20 @@ pub struct Auth {
 impl Auth {
     pub fn new(client_id: String, path: PathBuf, http: reqwest::Client) -> Self {
         Self {
-            client_id,
+            client_id: std::sync::RwLock::new(client_id),
             path,
             http,
             cached: Mutex::new(None),
         }
+    }
+
+    /// After a config reload: a daemon started before `client_id` was set can then refresh.
+    pub fn set_client_id(&self, id: &str) {
+        *self.client_id.write().unwrap() = id.to_string();
+    }
+
+    fn client_id(&self) -> String {
+        self.client_id.read().unwrap().clone()
     }
 
     fn read_file(&self) -> Option<Tokens> {
@@ -78,27 +87,7 @@ impl Auth {
     }
 
     fn write_file(&self, t: &Tokens) -> Result<()> {
-        if let Some(dir) = self.path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        // Private from the first byte, and named per process so two writers (daemon, CLI,
-        // `hum mcp`) never rename each other's half-written file.
-        let tmp = self.path.with_extension(format!("tmp.{}", std::process::id()));
-        let mut opts = std::fs::OpenOptions::new();
-        opts.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
-        }
-        {
-            use std::io::Write;
-            let mut f = opts.open(&tmp)?;
-            f.write_all(&serde_json::to_vec_pretty(t)?)?;
-            f.sync_all()?;
-        }
-        std::fs::rename(&tmp, &self.path)?;
-        Ok(())
+        Ok(crate::paths::write_private(&self.path, &serde_json::to_vec_pretty(t)?)?)
     }
 
     /// A valid access token, refreshing if it expires within a minute.
@@ -126,7 +115,8 @@ impl Auth {
     }
 
     async fn refresh(&self, old: &Tokens) -> Result<Tokens> {
-        if self.client_id.is_empty() {
+        let client_id = self.client_id();
+        if client_id.is_empty() {
             bail!("spotify.client_id is not set in the config");
         }
         let resp = self
@@ -135,11 +125,19 @@ impl Auth {
             .form(&[
                 ("grant_type", "refresh_token"),
                 ("refresh_token", old.refresh_token.as_str()),
-                ("client_id", self.client_id.as_str()),
+                ("client_id", client_id.as_str()),
             ])
             .send()
             .await?;
+        if resp.status().is_server_error() || resp.status().as_u16() == 429 {
+            bail!("Spotify {}: couldn't refresh the login; try again", resp.status().as_u16());
+        }
         if !resp.status().is_success() {
+            // Refresh tokens rotate: another hum process (CLI, `hum mcp`) may have just used
+            // this one and saved its replacement.
+            if let Some(t) = self.read_file().filter(|t| t.refresh_token != old.refresh_token && t.expires_at > now() + 60) {
+                return Ok(t);
+            }
             let body = resp.text().await.unwrap_or_default();
             bail!("Spotify token refresh failed ({body}); run `hum login` again");
         }
@@ -156,7 +154,8 @@ impl Auth {
 
     /// Interactive browser login. Blocks until the redirect arrives.
     pub async fn login(&self, port: u16) -> Result<()> {
-        if self.client_id.is_empty() {
+        let client_id = self.client_id();
+        if client_id.is_empty() {
             bail!(
                 "set spotify.client_id in {} first (create an app at https://developer.spotify.com/dashboard)",
                 crate::paths::config_file().display()
@@ -173,7 +172,7 @@ impl Auth {
 
         let mut url = url::Url::parse(AUTHORIZE_URL)?;
         url.query_pairs_mut()
-            .append_pair("client_id", &self.client_id)
+            .append_pair("client_id", &client_id)
             .append_pair("response_type", "code")
             .append_pair("redirect_uri", &redirect)
             .append_pair("code_challenge_method", "S256")
@@ -235,7 +234,7 @@ impl Auth {
                 ("grant_type", "authorization_code"),
                 ("code", code.as_str()),
                 ("redirect_uri", redirect.as_str()),
-                ("client_id", self.client_id.as_str()),
+                ("client_id", client_id.as_str()),
                 ("code_verifier", verifier.as_str()),
             ])
             .send()
