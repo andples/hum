@@ -173,6 +173,13 @@ async fn subscription(core: Arc<Core>, tx: mpsc::UnboundedSender<Value>, id: Val
 fn speakers_guard(core: &Core, method: &str, input: &str, recorded: bool) -> Result<bool> {
     use std::sync::atomic::Ordering::Relaxed;
     if recorded {
+        use commands::Cmd::*;
+        if matches!(
+            commands::parse(input),
+            Some(Pause | Toggle | Device(_) | PlayUri(_) | PlaySearch(_) | Playlist(_))
+        ) {
+            core.recovery_off.store(true, Relaxed);
+        }
         core.speakers_locked.store(false, Relaxed);
         return Ok(false);
     }

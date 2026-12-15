@@ -399,13 +399,15 @@ impl Spotify {
             let q = [("device_id", id.clone())];
             match self.player(Method::PUT, "/me/player/play", &q, body.clone()).await {
                 Ok(()) => return Ok(()),
+                // What was asked for is bad or gone: moving first would only stop the music
+                // that's playing on the other device.
+                Err(e) if is_restricted(&e) || is_bad_request(&e) || (is_gone(&e) && !is_no_device(&e)) => return Err(e),
                 // Some players only accept commands once active: move there, then play.
-                Err(e) if !is_restricted(&e) => {
+                Err(e) => {
                     eprintln!("take over with device_id: {e:#}; transferring first");
                     self.move_to(&id, false).await?;
                     tokio::time::sleep(Duration::from_millis(400)).await;
                 }
-                Err(e) => return Err(e),
             }
         }
         self.player(Method::PUT, "/me/player/play", &[], body).await

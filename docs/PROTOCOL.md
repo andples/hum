@@ -184,7 +184,7 @@ The front end detects that the user left and tells the daemon. Config: `spotify.
 
 - **Headphones left** (the default output was Bluetooth or AirPlay and changed, with
   `headphones_left = "pause"`): call `headphones_left` at once, then `handoff` with
-  `reason: "headphones"` and its `was_playing`. Never send `device <hum>` or `play` after it.
+  `reason: "headphones"` and its `was_playing` (only when `away_on` has `"headphones"`). Never send `device <hum>` or `play` after it.
 - **Lock / sleep** (when in `away_on`): `handoff` with that reason.
 - **`handoff`:** does nothing unless hum's player is active and playing (or `was_playing`).
   Then, if `away_device` is listed, transfers there playing (queue, context and position

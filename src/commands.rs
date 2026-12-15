@@ -447,6 +447,11 @@ pub fn is_current(a: &str) -> bool {
     !words.is_empty() && words.iter().all(|w| ["this", "it", "that", "current", "song", "track", "one", "the", "playing", "now"].contains(w))
 }
 
+/// What follows `play liked` still means all Liked Songs ("songs"), not some of them.
+pub fn is_all_liked(q: &str) -> bool {
+    norm(q).split(' ').all(|w| ["", "songs", "song", "tracks", "music", "all", "my", "of", "them", "please"].contains(&w))
+}
+
 /// `play <q>` / `queue <q>` / `like <q>` refers back to the agent's last reply.
 pub fn is_reference(q: &str) -> bool {
     let words: Vec<String> = q.split_whitespace().map(|w| w.to_lowercase().trim_matches(|c: char| ",.!?".contains(c)).to_string()).collect();
@@ -1042,6 +1047,16 @@ mod tests {
         }
         for q in ["them changes", "the third man", "humble", "one", "this is america", "kid cudi", "", "the song"] {
             assert!(!is_reference(q), "{q}");
+        }
+    }
+
+    #[test]
+    fn all_liked_songs_or_some() {
+        for q in ["", "songs", "Songs please"] {
+            assert!(is_all_liked(q), "{q}");
+        }
+        for q in ["songs by drake", "songs from 2019"] {
+            assert!(!is_all_liked(q), "{q}");
         }
     }
 

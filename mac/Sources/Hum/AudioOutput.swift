@@ -31,6 +31,9 @@ final class AudioOutputFollower {
     /// Headphones left recently: the restart that follows must not resume on the speakers.
     private var headphonesLeftAt: Date?
     private var settings = Away.Settings()
+    /// A restart was cancelled by a newer output change before it brought playback back: the
+    /// next one still has to (nil: nothing owed; else whether it was playing).
+    private var owed: Bool?
 
     init(client: HumClient) { self.client = client }
 
@@ -93,6 +96,7 @@ final class AudioOutputFollower {
             watchedTransport = Self.transport(of: now)
             if left == .headphonesLeft {
                 headphonesLeftAt = Date()
+                owed = nil
                 Task { await headphonesLeft() }
             }
         }
@@ -114,6 +118,10 @@ final class AudioOutputFollower {
         let wasPlaying = r?["was_playing"] as? Bool ?? false
         debugLog("audio output: headphones left; paused in \(Int(Date().timeIntervalSince(t0) * 1000)) ms (was playing \(wasPlaying))")
         guard r?["hum_active"] as? Bool == true else { return }
+        guard settings.handsOff(on: "headphones") else {
+            if wasPlaying { toast?("Paused: headphones disconnected") }
+            return
+        }
         await handoff("headphones", wasPlaying: wasPlaying)
     }
 
@@ -160,6 +168,13 @@ final class AudioOutputFollower {
                 if devices.contains(where: { settings.isPlayer($0["name"] as? String) }) { break }
                 try? await Task.sleep(for: .milliseconds(500))
             }
+            // Connected, but the Mac still plays somewhere else: never move the music to the
+            // speakers. A phone paused to make room carries on.
+            guard Away.isWireless(Self.transport(of: Self.defaultOutput())) else {
+                debugLog("headphones back, but they aren't the output: not moving playback")
+                _ = try? await client.call("give_back_room")
+                return
+            }
             let r = (try? await client.call("come_back", ["reason": "headphones"])) as? [String: Any]
             debugLog("headphones back: \(r?["action"] as? String ?? "failed")")
             if let m = r?["message"] as? String, !m.isEmpty { toast?(m) }
@@ -168,7 +183,8 @@ final class AudioOutputFollower {
 
     private func restartPlayer() async {
         let now = Self.defaultOutput()
-        guard now != lastDevice else { return }
+        let moved = now != lastDevice
+        guard moved || owed != nil else { return }
         lastDevice = now
         let job = "gui/\(getuid())/\(Self.playerLabel)"
         guard await Self.launchctlAsync(["print", job]) else { return }
@@ -177,15 +193,18 @@ final class AudioOutputFollower {
         let quiet = headphonesLeftAt.map { Date().timeIntervalSince($0) < 15 } ?? false
         if quiet {
             debugLog("audio output changed after headphones left; restarting player, not resuming")
+            owed = nil
             _ = await Self.launchctlAsync(["kickstart", "-k", job])
             return
         }
         let player = settings.player
         let state = (try? await client.call("status")) as? [String: Any]
-        let active = settings.isPlayer((state?["device"] as? [String: Any])?["name"] as? String)
-        let playing = active && (state?["is_playing"] as? Bool ?? false)
+        var active = settings.isPlayer((state?["device"] as? [String: Any])?["name"] as? String)
+        var playing = active && (state?["is_playing"] as? Bool ?? false)
+        if let owed { active = true; playing = playing || owed }
         debugLog("audio output changed; restarting player (active \(active), playing \(playing))")
-        _ = await Self.launchctlAsync(["kickstart", "-k", job])
+        owed = active ? playing : nil
+        if moved { _ = await Self.launchctlAsync(["kickstart", "-k", job]) }
         guard active else { return }
         var back = false
         for _ in 0..<20 {
@@ -197,8 +216,10 @@ final class AudioOutputFollower {
         // Never came back: don't send `device hum` (an unknown name would go to the agent).
         guard back, !Task.isCancelled else {
             debugLog("audio output: player didn't come back")
+            if !Task.isCancelled { owed = nil }
             return
         }
+        owed = nil
         // Not the user's doing: kept out of the history (and refused while the speakers are locked).
         _ = try? await client.call("run", ["input": "device \(player)", "record": false])
         if playing { _ = try? await client.call("run", ["input": "play", "record": false]) }

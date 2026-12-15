@@ -48,6 +48,9 @@ pub struct Core {
     room_made: Mutex<Option<Instant>>,
     /// Player state pushed to front ends (`subscribe`).
     pub hub: crate::player::Hub,
+    /// The user stopped, moved or replaced playback, or walked away: a player recovery in
+    /// progress must not resume (`recover_player` clears it when it starts).
+    pub recovery_off: std::sync::atomic::AtomicBool,
     /// Destructive kinds the last agent run was refused: a "yes" next permits these.
     consent: Mutex<Vec<crate::permit::Kind>>,
     /// Bumped by every list play: a background append stops when a newer list replaces its own.
@@ -94,6 +97,7 @@ impl Core {
             speakers_locked: Default::default(),
             room_made: Default::default(),
             hub: Default::default(),
+            recovery_off: Default::default(),
             volume: Mutex::new(None),
             history: History::default(),
             usage: usage::Log::default(),
@@ -311,6 +315,14 @@ impl Core {
         {
             return to_agent(input.clone()).await;
         }
+        // "like them" with no list to mean: a search would like some song called Them. A bare
+        // number can be a title.
+        if let Some(Cmd::LikeSearch(q)) = &parsed
+            && commands::is_reference(q)
+            && q.parse::<u32>().is_err()
+        {
+            bail!("like what?");
+        }
         match parsed {
             Some(Cmd::Ask(q)) if q.is_empty() => bail!("ask what?"),
             Some(Cmd::Ask(q)) => to_agent(q).await,
@@ -365,6 +377,8 @@ impl Core {
         let t = skills::flags(typed);
         let repeat_mode = if t.repeat { "context" } else { "off" };
         Ok(Some(match name {
+            // "play liked songs by drake" isn't all of them.
+            "play_liked" if !commands::is_all_liked(&t.query) => return Ok(None),
             "play_liked" => {
                 let n = self.play_liked(t.shuffle).await?;
                 Outcome::cmd(format!("{} Liked Songs ({n})", if t.shuffle { "Shuffling" } else { "Playing" }))
@@ -382,20 +396,26 @@ impl Core {
                 Outcome::cmd(format!("Playing {}{what}", commands::match_label(&a)))
             }
             "play_artist" => {
-                let (res, _) = tokio::join!(self.sp.search(&t.query, "artist", 5, 0), self.sp.devices());
-                let res = res?;
-                let Some(a) = commands::choose_artist(&res, &t.query) else { return Ok(None) };
+                let (res, _) = tokio::join!(self.sp.search(typed, "artist", 5, 0), self.sp.devices());
+                // The whole text first ("little mix"), then without flags ("kid cudi shuffle").
+                let found = match commands::choose_artist(&res?, typed) {
+                    None if t.query != typed => commands::choose_artist(&self.sp.search(&t.query, "artist", 5, 0).await?, &t.query),
+                    found => found,
+                };
+                let Some(a) = found else { return Ok(None) };
                 self.sp.play(a["uri"].as_str(), None, None).await?;
                 // An artist plays shuffled unless the user asked for something else.
                 self.after_load(true, None).await?;
                 Outcome::cmd(format!("Shuffling {}", a["name"].as_str().unwrap_or("?")))
             }
             "like_song" => {
-                if t.query.is_empty() || commands::is_current(&t.query.to_lowercase()) {
+                // No flags here: "on repeat" is a title.
+                let typed = typed.trim();
+                if typed.is_empty() || commands::is_current(&typed.to_lowercase()) {
                     return commands::execute(self, Cmd::Like).await.map(Some);
                 }
-                let res = self.sp.search(&t.query, "track", 5, 0).await?;
-                let Some((v, _)) = commands::best_match(&res, &[], &t.query, true) else { return Ok(None) };
+                let res = self.sp.search(typed, "track", 5, 0).await?;
+                let Some((v, _)) = commands::best_match(&res, &[], typed, true) else { return Ok(None) };
                 let uri = v["uri"].as_str().unwrap_or_default().to_string();
                 self.sp.library_save(&[uri]).await?;
                 Outcome::cmd(format!("Liked {}", commands::track_label(&v)))
@@ -557,6 +577,7 @@ impl Core {
     /// the speakers. Returns whether it was playing (for `handoff`).
     pub async fn headphones_left(&self) -> Result<Value> {
         use std::sync::atomic::Ordering::Relaxed;
+        self.recovery_off.store(true, Relaxed);
         let (active, playing, _) = self.hum_playing().await?;
         if active {
             self.speakers_locked.store(true, Relaxed);
@@ -571,6 +592,7 @@ impl Core {
     /// `spotify.away_device` if it's listed, otherwise pause it. Never resumes on hum.
     pub async fn handoff(&self, reason: &str, was_playing: bool) -> Result<Value> {
         use std::sync::atomic::Ordering::Relaxed;
+        self.recovery_off.store(true, Relaxed);
         let away = self.cfg.read().await.spotify.away_device.clone();
         let (active, playing, _) = self.hum_playing().await?;
         let devices = if active && !away.is_empty() { self.sp.devices().await.unwrap_or_default() } else { vec![] };
@@ -583,7 +605,16 @@ impl Core {
             Away::Nothing => String::new(),
             Away::Move => {
                 let d = target.unwrap();
-                self.sp.transfer(d["id"].as_str().unwrap_or_default(), true).await?;
+                if let Err(e) = self.sp.transfer(d["id"].as_str().unwrap_or_default(), true).await {
+                    // It dropped off since it was listed: don't play on to an empty room.
+                    eprintln!("handoff: {e:#}; pausing instead");
+                    if playing {
+                        self.sp.pause().await?;
+                    }
+                    let message = format!("Paused: {away} not available");
+                    self.history.add(&format!("handoff ({reason})"), "command", &message, vec![], Value::Null);
+                    return Ok(json!({"action": Away::Pause.name(), "message": message}));
+                }
                 format!("Moved to {}", d["name"].as_str().unwrap_or(&away))
             }
             Away::Pause => {
@@ -625,7 +656,13 @@ impl Core {
             return none();
         }
         let hum = self.sp.devices().await?.into_iter().find(|d| d["name"].as_str().unwrap_or("").to_lowercase().contains(&want));
-        let Some(hum) = hum else { return none() };
+        let Some(hum) = hum else {
+            // Nowhere to bring it: the phone carries on rather than staying paused.
+            if room {
+                self.give_back_room().await?;
+            }
+            return none();
+        };
         self.sp.transfer(hum["id"].as_str().unwrap_or_default(), true).await?;
         self.speakers_locked.store(false, std::sync::atomic::Ordering::Relaxed);
         *self.room_made.lock().await = None;
@@ -637,7 +674,8 @@ impl Core {
     /// The player lost its Spotify session (`watchdog`): if it was playing, restart it and
     /// play on from the same track and position. Paused or another device: nothing.
     pub async fn recover_player(&self, why: &str) -> Result<String> {
-        self.sp.player_changed();
+        use std::sync::atomic::Ordering::Relaxed;
+        self.recovery_off.store(false, Relaxed);
         let (active, playing, st) = self.hum_playing().await?;
         let Some(st) = st.filter(|_| active && playing) else {
             return Ok("not playing on hum; nothing to do".into());
@@ -649,6 +687,10 @@ impl Core {
         let Some(dev) = self.sp.restart_player().await? else {
             bail!("player didn't come back after the restart");
         };
+        // The restart takes seconds, and hum isn't the active device meanwhile.
+        if self.recovery_off.load(Relaxed) {
+            return Ok("player restarted; not resuming (stopped or walked away meanwhile)".into());
+        }
         self.sp.resume_at(dev["id"].as_str().unwrap_or_default(), &context, &track, position).await?;
         self.hub.poke();
         let name = st["item"]["name"].as_str().unwrap_or("track");

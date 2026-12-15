@@ -15,6 +15,8 @@ pub enum Kind {
     Remove,
     /// Unliking, unsaving, unfollowing.
     Unlike,
+    /// Unfollowing a playlist, which for the user's own is deleting it.
+    DropPlaylist,
     /// Making a playlist public.
     Public,
     /// Creating a playlist: only when asked. Track lists play through hum's own "hum" playlist.
@@ -25,7 +27,8 @@ impl Kind {
     pub fn name(self) -> &'static str {
         match self {
             Kind::Remove => "remove",
-            Kind::Unlike => "unlike",
+            // Skills allow both with `unlike`.
+            Kind::Unlike | Kind::DropPlaylist => "unlike",
             Kind::Public => "public",
             Kind::Create => "create",
         }
@@ -40,11 +43,11 @@ impl Kind {
                 "remove", "removes", "removed", "removing", "delete", "deletes", "deleted", "deleting", "get rid",
                 "take out", "dedupe", "dedup", "deduplicate", "duplicate", "duplicates", "prune",
             ],
-            Kind::Unlike => &[
-                "unlike", "unliked", "unlikes", "unsave", "unsaved", "unfollow", "unfollowed", "un like", "remove",
-                "removed", "removing", "delete", "deleted", "get rid",
-            ],
-            Kind::Public => &["public", "publicly", "share", "shared", "publish"],
+            // "remove" and "delete" count too, with a word for the library (see `Permit::asked`).
+            Kind::Unlike => &["unlike", "unliked", "unlikes", "unsave", "unsaved", "unfollow", "unfollowed", "un like"],
+            Kind::DropPlaylist => &["unfollow"],
+            // "public" and "share" need more (see `Permit::asked`): "play public enemy".
+            Kind::Public => &["publicly", "publish"],
             // Also needs the word "playlist" (see `Permit::check`).
             Kind::Create => &["make", "create", "build", "save", "new", "generate", "put"],
         }
@@ -63,7 +66,14 @@ pub fn destructive(name: &str, input: &Value) -> Vec<(Kind, usize)> {
     let n = || input["uris"].as_array().map_or(1, |a| a.len().max(1));
     match name {
         "remove_from_playlist" => vec![(Kind::Remove, n())],
-        "library" if input["action"] == "remove" => vec![(Kind::Unlike, n())],
+        "library" if input["action"] == "remove" => {
+            let lists = input["uris"].as_array().map_or(0, |a| a.iter().filter(|u| u.as_str().is_some_and(|u| u.contains("playlist"))).count());
+            match n() - lists {
+                0 => vec![(Kind::DropPlaylist, lists)],
+                rest if lists > 0 => vec![(Kind::DropPlaylist, lists), (Kind::Unlike, rest)],
+                rest => vec![(Kind::Unlike, rest)],
+            }
+        },
         "edit_playlist" if input["public"] == true => vec![(Kind::Public, 0)],
         "create_playlist" if input["public"] == true => vec![(Kind::Create, 0), (Kind::Public, 0)],
         "create_playlist" => vec![(Kind::Create, 0)],
@@ -121,20 +131,31 @@ impl Permit {
     /// `allow` for a child process that gets the user's words but not that they ran a skill.
     pub fn allow_for_child(&self, allow: &[String]) -> Vec<String> {
         let mut allow = allow.to_vec();
-        if self.asked(Kind::Create) && !allow.iter().any(|a| a == Kind::Create.name()) {
-            allow.push(Kind::Create.name().into());
+        for kind in [Kind::Create, Kind::Remove] {
+            if self.skill && self.asked(kind) && !allow.iter().any(|a| a == kind.name()) {
+                allow.push(kind.name().into());
+            }
         }
         allow
     }
 
     /// The user's own words ask for this kind.
     fn asked(&self, kind: Kind) -> bool {
-        let verb = || kind.verbs().iter().any(|v| has_words(&self.said, v));
-        if kind == Kind::Create {
-            let playlist = has_words(&self.said, "playlist") || has_words(&self.said, "playlists");
-            return playlist && (self.skill || verb());
+        let any = |words: &[&str]| words.iter().any(|w| has_words(&self.said, w));
+        let verb = any(kind.verbs());
+        let playlist = any(&["playlist", "playlists"]);
+        match kind {
+            Kind::Create => playlist && (self.skill || verb),
+            // A skill's [apply] (`clean up gym apply`).
+            Kind::Remove => verb || (self.skill && any(&["apply"])),
+            // "remove the live tracks from gym" is about a playlist, not the library.
+            Kind::Unlike => {
+                verb || (any(Kind::Remove.verbs())
+                    && any(&["like", "likes", "liked", "library", "saved", "follow", "followed", "following", "favourites", "favorites"]))
+            }
+            Kind::DropPlaylist => verb,
+            Kind::Public => verb || (any(&["public", "share", "shared"]) && (playlist || any(&["make", "set", "turn", "change"]))),
         }
-        verb()
     }
 
     pub fn refused(&self) -> Vec<Kind> {
@@ -241,6 +262,38 @@ mod tests {
         let next = Permit::new("yes", &[]).granting(&p.refused());
         assert!(next.check("library", &unlike).is_ok());
         assert!(next.check("edit_playlist", &json!({"public": true})).is_err());
+    }
+
+    #[test]
+    fn removing_tracks_doesnt_touch_the_library_or_drop_playlists() {
+        let unlike = json!({"action": "remove", "uris": ["spotify:track:a"]});
+        let drop = json!({"action": "remove", "uris": ["spotify:playlist:gym"]});
+        let both = json!({"action": "remove", "uris": ["spotify:track:a", "https://open.spotify.com/playlist/gym"]});
+        let p = Permit::new("remove the live tracks from my gym playlist", &[]);
+        for input in [&unlike, &drop, &both] {
+            assert!(p.check("library", input).is_err(), "{input}");
+        }
+        assert!(Permit::new("remove humble from my liked songs", &[]).check("library", &unlike).is_ok());
+        assert!(Permit::new("unlike humble", &[]).check("library", &both).is_err());
+        assert!(Permit::new("unfollow gym", &[]).check("library", &drop).is_ok());
+        let asked = Permit::new("delete my gym playlist", &[]);
+        assert!(asked.check("library", &drop).is_err(), "asks first");
+        assert!(Permit::new("yes", &[]).granting(&asked.refused()).check("library", &drop).is_ok());
+    }
+
+    #[test]
+    fn artists_called_public_dont_publish() {
+        let public = json!({"playlist": "p", "public": true});
+        assert!(Permit::new("play some public enemy deep cuts", &[]).check("edit_playlist", &public).is_err());
+        assert!(Permit::new("share my gym playlist", &[]).check("edit_playlist", &public).is_ok());
+    }
+
+    #[test]
+    fn clean_up_removes_only_with_apply() {
+        let rm = json!({"playlist": "p", "uris": ["x"]});
+        assert!(Permit::new("clean up gym", &[]).in_skill().check("remove_from_playlist", &rm).is_err());
+        assert!(Permit::new("clean up gym apply", &[]).in_skill().check("remove_from_playlist", &rm).is_ok());
+        assert!(Permit::new("apply", &[]).check("remove_from_playlist", &rm).is_err());
     }
 
     #[test]

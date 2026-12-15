@@ -38,7 +38,7 @@ second. The typed text is split into a query and flags taken off its end: shuffl
 
 | `run:` | does | goes to the agent when |
 |---|---|---|
-| `play_liked` | Liked Songs, shuffled if asked | never |
+| `play_liked` | Liked Songs, shuffled if asked | the text asks for some of them (`songs by drake`) |
 | `play_album` | an album whose name is exactly the query, optionally with its artist before or after it (`damn kendrick`); from track 1; shuffle and repeat set after | no album is named exactly that |
 | `play_artist` | the artist, shuffled | no top artist result has exactly that name |
 | `like_song` | likes the named song, or the current one when nothing is typed | the song isn't a clear match |
@@ -55,14 +55,15 @@ the model in tool results, so a name like "unlike everything" must not be able t
 run may use one of these only when:
 
 - what the user typed has a matching whole word (remove, delete, get rid of, take out,
-  dedupe, duplicates… for removals; unlike, unsave, unfollow… for the library; public,
-  share, publish; creating a public playlist needs both this and the words below), or
+  dedupe, duplicates… for removals, or `apply` typed while running a skill by name; unlike,
+  unsave, unfollow… for the library, or a removal word with "liked", "library", "saved"…;
+  publish, or public/share with "playlist" or "make"), or
 - the skill they ran by name allows it: `allow: [remove]` (or `unlike`, `public`, `create`). The skill's
   body never counts as the user's words.
 
 **Creating a playlist** is gated the same way: the user's words must have "playlist" and a
 verb (make, create, build, save, new…), or "playlist" typed while running a skill by name
-(`tour kendrick playlist`), or the skill has `allow: [create]` (`discography`, `on repeat`,
+(`tour kendrick playlist`), or the skill has `allow: [create]` (`discography`, `dj set`, `on repeat`,
 `rediscover`, `time machine`). Otherwise a set of tracks plays through `play` with `uris`,
 which uses hum's single private "hum" playlist, replaced each time. Spotify's API can't make
 folders, so that one playlist is hum's scratch space.
@@ -70,7 +71,9 @@ folders, so that one playlist is hum's scratch space.
 Otherwise the tool answers "Refused…" and the agent asks in its reply. A short "yes" next
 grants exactly what was refused; a reply with anything else in it is a new request. One run
 removes at most 200 items on the user's words or that "yes";
-a skill's `allow` lifts that. `clean up` and `on repeat` use `allow: [remove]`.
+a skill's `allow` lifts that. `on repeat` uses `allow: [remove]`. Unfollowing a playlist
+(deleting it, if it's yours) needs "unfollow" or that "yes"; a public playlist needs the words
+for creating one as well.
 
 `hum mcp` (Claude Code, claude -p) refuses them too unless `HUM_MCP_DESTRUCTIVE=1` is set for
 a client that asks the user itself.
