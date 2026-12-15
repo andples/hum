@@ -136,20 +136,36 @@ pub fn next_read(focused: bool, state: &Value) -> Duration {
     left.clamp(Duration::from_secs(1), PLAYING)
 }
 
+/// How long to wait after a failed read. Asking again soon doesn't help when nobody is logged
+/// in, and keeps a rate limit going.
+fn retry_after_error(e: &str) -> Duration {
+    if e.contains("rate limit") || e.contains("hum login") { PAUSED } else { Duration::from_secs(10) }
+}
+
 /// The poller. Runs for the daemon's life.
 pub async fn run(core: Arc<Core>) {
     let hub = &core.hub;
     let mut settle_again = false;
+    let mut last_error = String::new();
     loop {
         if hub.subscribers.load(Relaxed) == 0 {
             hub.poke.notified().await;
             continue;
         }
         let state = match core.sp.state().await {
-            Ok(s) => s.map(|s| slim_state(&s)).unwrap_or(Value::Null),
+            Ok(s) => {
+                last_error.clear();
+                s.map(|s| slim_state(&s)).unwrap_or(Value::Null)
+            }
             Err(e) => {
-                eprintln!("player poll: {e:#}");
-                tokio::time::sleep(PAUSED.min(Duration::from_secs(10))).await;
+                let e = format!("{e:#}");
+                // Once, not every few seconds for as long as it lasts.
+                if e != last_error {
+                    eprintln!("player poll: {e}");
+                }
+                let wait = retry_after_error(&e);
+                last_error = e;
+                tokio::time::sleep(wait).await;
                 continue;
             }
         };
@@ -185,6 +201,13 @@ mod tests {
         // Four seconds left: read just after the track changes.
         assert_eq!(next_read(false, &st(true, 196, 200)), Duration::from_millis(4700));
         assert_eq!(next_read(false, &st(true, 200, 200)), Duration::from_secs(1));
+    }
+
+    #[test]
+    fn errors_that_last_are_retried_slowly() {
+        assert_eq!(retry_after_error("Spotify rate limit: retry in 3600s"), PAUSED);
+        assert_eq!(retry_after_error("not logged in to Spotify: run `hum login`"), PAUSED);
+        assert_eq!(retry_after_error("error sending request"), Duration::from_secs(10));
     }
 
     #[test]
