@@ -53,7 +53,7 @@ an error.
 | `playlists` | — | `[Playlist]` (cached 5 min) |
 | `keys` | `{"platform": "mac"\|"linux"}` (optional) | `{"bindings": {spec: command}}` |
 | `config` | — | the whole config as JSON |
-| `reload` | — | `{"reloaded": true}`. Re-reads config.toml |
+| `reload` | — | `{"reloaded": true}`. Re-reads config.toml (`spotify.client_id` too) |
 | `reset` | — | `{"reset": true}`. Forgets the agent conversation |
 | `skills` | — | `[Skill]` |
 | `history` | `{"limit": n}` (optional, default 50) | `[HistoryEntry]`, newest first |
@@ -61,7 +61,9 @@ an error.
 | `focus` | `{"open": bool}` | `{"focus": bool}`. A bar opened or closed: read every 2 s while open |
 | `headphones_left` | — | `{"hum_active": bool, "was_playing": bool}`. Pauses hum's player if it was playing and locks the speakers |
 | `handoff` | `{"reason": "headphones"\|"lock"\|"sleep", "was_playing": bool}` | `{"action": "moved"\|"paused"\|"none", "message": str}` |
-| `come_back` | — | `{"action": "moved"\|"none", "message": str}` |
+| `come_back` | `{"reason": "unlock"\|"headphones"}` | `{"action": "moved"\|"none", "message": str}` |
+| `make_room` | — | `{"paused": bool}`. Pauses the phone so the headphones accept the Mac |
+| `give_back_room` | — | `{"resumed": bool}`. Resumes the phone after `make_room` didn't help |
 
 ### `run`
 
@@ -150,9 +152,8 @@ the raw typed text works too, and the agent handles it.
 }
 ```
 
-There is no push channel yet. Poll `status` while the UI is visible, roughly every 1–3 s.
-The daemon reuses a state it read in the last 1.5 s, except within 3 s of a player command
-(state is read fresh then, since Spotify reports changes late). `devices` is always fresh.
+To follow the player, use `subscribe` (below) instead of polling `status`. The daemon reuses a
+state it read in the last 1.5 s, except within 3 s of a player command (state is read fresh then, since Spotify reports changes late). `devices` is always fresh.
 
 ## Pushed player state
 
@@ -226,7 +227,7 @@ Find the album the user names and play it from the first track. ...
 
 `run: <built-in>` (`play_liked`, `play_album`, `play_artist`, `like_song`) runs code instead
 of the agent and replies like a fixed command; when it can't tell what was meant, the skill
-goes to the agent. `allow: [remove, unlike, public]` lets a skill run by name use those
+goes to the agent. `allow: [remove, unlike, public, create]` lets a skill run by name use those
 destructive tools (docs/SKILLS.md). Otherwise `play album damn shuffle` sends the body, the
 input list and the typed text to the agent, which maps the text onto the inputs. `(x)` is required, `[x]` optional. `{{input}}` in the
 body is replaced with the typed text. A skill with a required input fails without text.
@@ -344,5 +345,5 @@ When nothing is playing anywhere, player commands wake the device named in
   `escape`, `tab`. Map unknown names to an error in the UI and don't crash.
 - Values are command strings passed to `run`. Values starting with `:` are front-end actions
   that the daemon never sees, e.g. `:bar` to open the command bar or `:voice` for
-  push-to-talk. The front end decides which actions exist.
+  dictation. The front end decides which actions exist.
 - When `config.toml` changes, call `reload`, then re-fetch `keys`.

@@ -231,7 +231,7 @@ instructions = ""
 "ctrl+alt+down" = "vol -"
 "ctrl+alt+l" = "like"
 "ctrl+alt+m" = ":bar"
-# Hold to talk.
+# Dictate into the command bar (press again to stop).
 "ctrl+alt+v" = ":voice"
 
 [keys_mac]

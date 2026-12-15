@@ -48,6 +48,12 @@ public enum Away {
             reconnectHeadphones = sp["reconnect_headphones"] as? Bool ?? true
         }
 
+        /// `name` is hum's player. `spotify.device` is part of the device's name in any case, as
+        /// in the daemon.
+        public func isPlayer(_ name: String?) -> Bool {
+            name?.lowercased().contains(player.lowercased()) ?? false
+        }
+
         /// A lock or sleep (`trigger`) counts as walking away.
         public func handsOff(on trigger: String) -> Bool { awayOn.contains(trigger) }
     }

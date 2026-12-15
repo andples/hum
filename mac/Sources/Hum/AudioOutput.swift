@@ -155,10 +155,9 @@ final class AudioOutputFollower {
             // The output change settles (1.5 s) before the restart starts.
             try? await Task.sleep(for: .seconds(3))
             await restart?.value
-            let player = settings.player
             for _ in 0..<20 {
                 let devices = (try? await client.call("devices")) as? [[String: Any]] ?? []
-                if devices.contains(where: { $0["name"] as? String == player }) { break }
+                if devices.contains(where: { settings.isPlayer($0["name"] as? String) }) { break }
                 try? await Task.sleep(for: .milliseconds(500))
             }
             let r = (try? await client.call("come_back", ["reason": "headphones"])) as? [String: Any]
@@ -183,7 +182,7 @@ final class AudioOutputFollower {
         }
         let player = settings.player
         let state = (try? await client.call("status")) as? [String: Any]
-        let active = ((state?["device"] as? [String: Any])?["name"] as? String) == player
+        let active = settings.isPlayer((state?["device"] as? [String: Any])?["name"] as? String)
         let playing = active && (state?["is_playing"] as? Bool ?? false)
         debugLog("audio output changed; restarting player (active \(active), playing \(playing))")
         _ = await Self.launchctlAsync(["kickstart", "-k", job])
@@ -193,7 +192,7 @@ final class AudioOutputFollower {
             try? await Task.sleep(for: .milliseconds(500))
             if Task.isCancelled { return }
             let devices = (try? await client.call("devices")) as? [[String: Any]] ?? []
-            if devices.contains(where: { $0["name"] as? String == player }) { back = true; break }
+            if devices.contains(where: { settings.isPlayer($0["name"] as? String) }) { back = true; break }
         }
         // Never came back: don't send `device hum` (an unknown name would go to the agent).
         guard back, !Task.isCancelled else {
