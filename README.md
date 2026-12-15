@@ -1,132 +1,148 @@
 # hum
 
-Control Spotify without the Spotify app: hotkeys, a command bar with autocomplete, and a
-Claude agent for anything else. Examples: "play my top song of last year", or "make a
-playlist of every Kendrick Lamar studio album".
+Agentic Spotify controller with a keyboard-focussed command bar.
 
-Status: the Rust core (CLI, daemon, agent, MCP) works on macOS and Linux. The Mac menu-bar
-app is in [`mac/`](mac/). See [DESIGN.md](DESIGN.md).
+- An agent that handles anything you can describe, such as "make a playlist of every Kendrick Lamar studio album"
+- Prompts are saved as skills that can be run by name
+- Global hotkeys for play, skip, volume and like
+- Voice control
 
-## Setup
+The menu bar app is for macOS. The `hum` command and its background service also run on Linux.
 
-1. **Spotify app.** Create one at <https://developer.spotify.com/dashboard>:
-   - Redirect URI: `http://127.0.0.1:8898/callback`
-   - API: Web API
-   - Your account needs Premium (a Development Mode requirement).
-2. **Player.** [spotifyd](https://github.com/Spotifyd/spotifyd), a headless Spotify Connect
-   device. hum controls it through the Web API, so any other Connect device (phone, speaker,
-   the Spotify app) works too.
-   ```
-   brew install spotifyd              # Linux: pacman -S spotifyd
-   ```
-   On macOS, `contrib/launchd/install.sh` (step 3) writes its config and runs it. Then log it in:
-   ```
-   spotifyd authenticate --config-path ~/.config/spotifyd/spotifyd.conf
-   ```
-3. **hum.**
-   ```
+## Requirements
+
+- Spotify Premium
+- Rust, and Xcode for the Mac app (macOS 14 or later)
+- An Anthropic API key or a logged-in `claude` CLI, if you want to use the agent
+
+## Install
+
+These steps are for macOS.
+
+1. Create an app in the [Spotify developer dashboard](https://developer.spotify.com/dashboard).
+   Choose the Web API, and set the redirect URI to `http://127.0.0.1:8898/callback`.
+2. Install [spotifyd](https://github.com/Spotifyd/spotifyd), which plays the music, and then hum
+   from a clone of this repo:
+   ```sh
+   brew install spotifyd
    cargo install --path .
-   hum init                           # writes ~/.config/hum/config.toml
-   $EDITOR ~/.config/hum/config.toml  # client_id, device, agent key command
-   hum login
-   contrib/launchd/install.sh         # macOS: hum daemon + spotifyd as LaunchAgents
+   hum init
    ```
-   Without a service, `hum daemon &` works too.
-4. **Mac app.** `mac/build.sh --install` builds `Hum.app` into /Applications. See
-   [mac/README.md](mac/README.md).
+3. Put your app's client ID in `~/.config/hum/config.toml`, then log in and start the services:
+   ```sh
+   hum login
+   contrib/launchd/install.sh
+   spotifyd authenticate --config-path ~/.config/spotifyd/spotifyd.conf
+   contrib/launchd/install.sh   # again, now that spotifyd is logged in
+   ```
+4. Build the menu bar app into `/Applications`:
+   ```sh
+   mac/build.sh --install
+   ```
 
-## Use
+On Linux, do the same without the Mac app. `contrib/systemd/hum.service` runs hum, and
+`hum keys --hyprland` prints your hotkeys as Hyprland binds.
 
+hum makes a private playlist called "hum" in your account, which it overwrites when it needs to play
+a list of songs.
+
+### Known problem with spotifyd
+
+spotifyd sometimes loses its connection to Spotify and the music stops. hum can restart it and
+carry on from the same place if you set these under `[spotify]`:
+
+```toml
+player_restart = "launchctl kickstart -k gui/$(id -u)/com.andples.hum.spotifyd"
+player_log = "~/Library/Logs/spotifyd.log"
 ```
-hum                         # status
-hum toggle | next | prev | like | vol 40 | vol + | seek 1:30 | shuffle on
-hum playlist gym            # fuzzy-matches your playlists
-hum add to gym              # current track
-hum complete "play humb"    # what the command bar shows
-hum "? play my top song of last year"
-hum ask make a playlist of every kendrick studio album
+
+This doesn't always work. hum can control any Spotify Connect device, so you can also set `device`
+to the name of a speaker or a computer running the Spotify app.
+
+## Hotkeys
+
+| Key | Action |
+|---|---|
+| `⌃⌥M` | command bar |
+| `⌃⌥V` | voice |
+| `⌃⌥Space` | play or pause |
+| `⌃⌥←` `⌃⌥→` | previous and next track |
+| `⌃⌥↑` `⌃⌥↓` | volume |
+| `⌃⌥L` | like the current track |
+
+These can be changed in the `[keys]` section of the config.
+
+## Commands
+
+The same commands work in the command bar and in the terminal, for example `hum vol 40`.
+
+| Command | Action |
+|---|---|
+| `play <name>` / `queue <name>` | play or queue a track, album or artist |
+| `playlist <name>` | play one of your playlists |
+| `add to <playlist>` | add the current track to a playlist |
+| `like` / `unlike` | the current track |
+| `vol 40` / `seek 1:30` | volume and position |
+| `shuffle` / `repeat` | turn on or off |
+| `device <name>` | move the music to another device |
+| `usage` | what the agent has cost |
+
+Anything else you type goes to the agent.
+
+## Agent
+
+The agent uses the Anthropic API by default, and your requests are sent there. To keep your key in
+the macOS keychain, run `security add-generic-password -s anthropic-api-key -a "$USER" -w` and set
+this in the config:
+
+```toml
+[agent]
+api_key_cmd = "security find-generic-password -s anthropic-api-key -w"
 ```
 
-Free text that isn't a command goes to the agent automatically.
+Set `backend = "claude-cli"` to use your logged-in `claude` CLI instead, or `"off"` to turn the
+agent off. The default model is Claude Haiku 5.5, and a simple request costs about a tenth of a
+cent.
+
+The agent only removes tracks, unlikes songs or makes a playlist public if you ask for it, or if
+you run a skill that allows it.
+
+`hum mcp` makes the same tools available to Claude Code, except that it can't create playlists or
+remove anything unless you set `HUM_MCP_DESTRUCTIVE=1`:
+
+```sh
+claude mcp add hum -- hum mcp
+```
 
 ## Skills
 
-Prompts with named inputs, in `~/.config/hum/skills/`. The file name is the skill's name,
-with `_` read as a space (`play_album.md` is `play album`):
+A skill is a Markdown file in `~/.config/hum/skills/`. This one is run by typing
+`play album damn shuffle`:
 
 ```markdown
 ---
 description: Play an album
 args: (album) [repeat] [shuffle]
 ---
-Find the album the user names and play it from the first track. If they asked for repeat,
-repeat the album; if they asked for shuffle, shuffle it.
+Find the album the user names and play it from the first track.
 ```
 
-Type `play album damn shuffle` in the command bar, or `hum play album damn shuffle`. `(x)`
-is required, `[x]` optional; the agent maps what you type onto them. A skill wins over a fixed
-command with the same first words. `contrib/skills/` has 17 to copy, from `about this` to
-`dj set` and `clean up`. `hum skills` lists them, `hum history` shows recent runs. How to write one, what the agent
-receives and which tools it has: [docs/SKILLS.md](docs/SKILLS.md).
+There are 20 examples in `contrib/skills/` that you can copy into that folder, and
+[docs/SKILLS.md](docs/SKILLS.md) explains how to write your own.
 
-## Usage
+## Development
 
-`usage` (in the bar, or `hum usage`) shows the agent's cost and tokens for the last day, week,
-month and all time. Every agent reply in the bar also shows its own tokens and cost.
-
-## Agent
-
-- `backend = "api"`: needs an Anthropic API key. Use `api_key_cmd` so the key stays out of
-  your dotfiles.
-- `backend = "claude-cli"`: uses your logged-in `claude` CLI (Max plan). It takes a few
-  extra seconds per request and has no follow-up memory.
-- The default model is `claude-haiku-5-5` at effort `low`, with `advisor =
-  "claude-opus-5-5"`: on harder requests (building playlists, picks by taste) Haiku consults
-  Opus once before starting. A simple request costs about a tenth of a cent; one with advice
-  a few cents. `advisor = ""` turns it off; `claude-sonnet-5-5` is a cheaper advisor.
-
-`hum mcp` also exposes the same tools to Claude Code:
-
-```
-claude mcp add hum -- hum mcp
+```sh
+cargo test
+cd mac && swift test
 ```
 
-## Hotkeys
+hum is a Rust daemon with a Swift menu bar app, which talk over a Unix socket.
+[DESIGN.md](DESIGN.md) explains how it works, and [docs/PROTOCOL.md](docs/PROTOCOL.md) describes
+the protocol.
 
-They live in `[keys]` in the config, shared across machines, with per-OS overrides in
-`[keys_mac]` / `[keys_linux]`.
+## License
 
-- On macOS the menu-bar app reads them. `:bar` opens the command bar, `:voice` is hold to talk.
-- On Linux, generate Hyprland binds and source them from `hyprland.conf`:
-  ```
-  hum keys --hyprland > ~/.config/hypr/hum.conf
-  ```
+MIT
 
-## macOS services
-
-```
-contrib/launchd/install.sh              # hum daemon + spotifyd
-contrib/launchd/install.sh --no-player  # hum daemon only
-contrib/launchd/install.sh --uninstall
-```
-
-Logs: `~/Library/Logs/hum.log`, `~/Library/Logs/spotifyd.log`.
-
-## Linux service
-
-```
-cp contrib/systemd/hum.service ~/.config/systemd/user/
-systemctl --user enable --now hum
-```
-
-## Files
-
-| path | what |
-|---|---|
-| `~/.config/hum/config.toml` | config, safe for dotfiles |
-| `~/.local/state/hum/spotify-token.json` | Spotify tokens (0600), not for dotfiles |
-| `$XDG_RUNTIME_DIR/hum.sock` or `~/.local/state/hum/hum.sock` | daemon socket |
-
-Override these with `HUM_CONFIG_DIR`, `HUM_STATE_DIR` and `HUM_SOCKET`.
-
-Protocol for front ends: [docs/PROTOCOL.md](docs/PROTOCOL.md).
+*The theme can be customised with [utheme](https://github.com/andples/utheme).*
