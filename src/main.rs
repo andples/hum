@@ -200,7 +200,9 @@ async fn call(json_out: bool, method: &str, params: Value) -> Result<()> {
             }
             let core = Core::new(Config::load()?)?;
             let events = |ev: Value| print_event(&ev);
-            daemon::dispatch(&core, method, &params, &events).await?
+            let result = daemon::dispatch(&core, method, &params, &events).await;
+            core.finish().await;
+            result?
         }
     };
     if json_out {

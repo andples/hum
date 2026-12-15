@@ -40,6 +40,7 @@ pub async fn serve(core: &Core) -> Result<()> {
             out.flush().await?;
         }
     }
+    core.finish().await;
     Ok(())
 }
 

@@ -58,16 +58,16 @@ fn has_words(text: &str, phrase: &str) -> bool {
     words.windows(want.len()).any(|w| w == want.as_slice())
 }
 
-/// What one tool call would destroy: the kind and how many items.
-pub fn destructive(name: &str, input: &Value) -> Option<(Kind, usize)> {
+/// What one tool call needs permission for: the kinds and how many items.
+pub fn destructive(name: &str, input: &Value) -> Vec<(Kind, usize)> {
     let n = || input["uris"].as_array().map_or(1, |a| a.len().max(1));
     match name {
-        "remove_from_playlist" => Some((Kind::Remove, n())),
-        "library" if input["action"] == "remove" => Some((Kind::Unlike, n())),
-        "edit_playlist" if input["public"] == true => Some((Kind::Public, 0)),
-        "create_playlist" if input["public"] == true => Some((Kind::Public, 0)),
-        "create_playlist" => Some((Kind::Create, 0)),
-        _ => None,
+        "remove_from_playlist" => vec![(Kind::Remove, n())],
+        "library" if input["action"] == "remove" => vec![(Kind::Unlike, n())],
+        "edit_playlist" if input["public"] == true => vec![(Kind::Public, 0)],
+        "create_playlist" if input["public"] == true => vec![(Kind::Create, 0), (Kind::Public, 0)],
+        "create_playlist" => vec![(Kind::Create, 0)],
+        _ => vec![],
     }
 }
 
@@ -77,6 +77,8 @@ pub struct Permit {
     said: String,
     /// Kinds the skill being run allows (`allow:` in its front matter).
     allow: Vec<String>,
+    /// Kinds the user just said yes to. Unlike a skill's `allow`, the removal cap still holds.
+    granted: Vec<Kind>,
     /// Everything is allowed (`hum mcp` with `HUM_MCP_DESTRUCTIVE=1`: the client asks the user).
     all: bool,
     skill: bool,
@@ -85,14 +87,18 @@ pub struct Permit {
     refused: std::sync::Mutex<Vec<Kind>>,
 }
 
-/// A short reply that agrees to what the agent just asked.
+/// A short reply that agrees to what the agent just asked, and says nothing else: "ok play
+/// something else" or "ok computer" is a new request, not a yes.
 pub fn is_yes(text: &str) -> bool {
-    let t = text.trim().to_lowercase();
-    let t = t.trim_end_matches(['.', '!']);
-    t.split_whitespace().count() <= 6
-        && ["yes", "yeah", "yep", "yup", "sure", "ok", "okay", "do it", "go ahead", "confirm", "please do", "y"]
-            .iter()
-            .any(|w| t == *w || t.starts_with(&format!("{w} ")) || t.starts_with(&format!("{w},")))
+    const YES: &[&str] = &["yes", "yeah", "yep", "yup", "sure", "ok", "okay", "confirm", "y"];
+    const FILLER: &[&str] = &["please", "do", "it", "go", "ahead", "that", "them", "those", "this", "all", "of", "make", "thanks"];
+    let t = text.to_lowercase();
+    let words: Vec<&str> = t.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    let agrees = words.first().is_some_and(|w| YES.contains(w))
+        || words.starts_with(&["do", "it"])
+        || words.starts_with(&["go", "ahead"])
+        || words.starts_with(&["please", "do"]);
+    agrees && words.len() <= 6 && words.iter().all(|w| YES.contains(w) || FILLER.contains(w))
 }
 
 impl Permit {
@@ -108,8 +114,27 @@ impl Permit {
 
     /// Also permits `kinds` (the user said yes to them).
     pub fn granting(mut self, kinds: &[Kind]) -> Self {
-        self.allow.extend(kinds.iter().map(|k| k.name().to_string()));
+        self.granted.extend(kinds);
         self
+    }
+
+    /// `allow` for a child process that gets the user's words but not that they ran a skill.
+    pub fn allow_for_child(&self, allow: &[String]) -> Vec<String> {
+        let mut allow = allow.to_vec();
+        if self.asked(Kind::Create) && !allow.iter().any(|a| a == Kind::Create.name()) {
+            allow.push(Kind::Create.name().into());
+        }
+        allow
+    }
+
+    /// The user's own words ask for this kind.
+    fn asked(&self, kind: Kind) -> bool {
+        let verb = || kind.verbs().iter().any(|v| has_words(&self.said, v));
+        if kind == Kind::Create {
+            let playlist = has_words(&self.said, "playlist") || has_words(&self.said, "playlists");
+            return playlist && (self.skill || verb());
+        }
+        verb()
     }
 
     pub fn refused(&self) -> Vec<Kind> {
@@ -122,17 +147,17 @@ impl Permit {
 
     /// Ok, or the error the tool returns to the model so it asks the user.
     pub fn check(&self, name: &str, input: &Value) -> Result<(), String> {
-        let Some((kind, count)) = destructive(name, input) else { return Ok(()) };
+        for (kind, count) in destructive(name, input) {
+            self.check_kind(kind, count)?;
+        }
+        Ok(())
+    }
+
+    fn check_kind(&self, kind: Kind, count: usize) -> Result<(), String> {
         if self.all || self.allow.iter().any(|a| a == kind.name()) {
             return Ok(());
         }
-        let asked = if kind == Kind::Create {
-            let playlist = has_words(&self.said, "playlist") || has_words(&self.said, "playlists");
-            playlist && (self.skill || kind.verbs().iter().any(|v| has_words(&self.said, v)))
-        } else {
-            kind.verbs().iter().any(|v| has_words(&self.said, v))
-        };
-        if !asked {
+        if !self.granted.contains(&kind) && !self.asked(kind) {
             self.refused.lock().unwrap().push(kind);
             return Err(format!(
                 "Refused: {} needs the user's own say-so, and their request didn't ask for it. Don't retry; ask them in your reply.",
@@ -216,6 +241,39 @@ mod tests {
         let next = Permit::new("yes", &[]).granting(&p.refused());
         assert!(next.check("library", &unlike).is_ok());
         assert!(next.check("edit_playlist", &json!({"public": true})).is_err());
+    }
+
+    #[test]
+    fn yes_is_only_a_yes() {
+        for q in ["yes", "Yes please", "sure, go ahead", "ok do it", "yes, all of them", "please do", "y"] {
+            assert!(is_yes(q), "{q}");
+        }
+        for q in ["ok play something else", "ok computer", "yes but not that one", "ok no", "no", "", "do", "it"] {
+            assert!(!is_yes(q), "{q}");
+        }
+    }
+
+    #[test]
+    fn yes_keeps_the_cap() {
+        let batch = json!({"playlist": "p", "uris": vec!["x"; 150]});
+        let p = Permit::new("yes", &[]).granting(&[Kind::Remove]);
+        assert!(p.check("remove_from_playlist", &batch).is_ok());
+        assert!(p.check("remove_from_playlist", &batch).is_err());
+    }
+
+    #[test]
+    fn a_public_playlist_needs_both() {
+        let mk = json!({"name": "x", "public": true});
+        assert!(Permit::new("share kendrick", &[]).check("create_playlist", &mk).is_err());
+        assert!(Permit::new("time machine 1999", &["create".into()]).check("create_playlist", &mk).is_err());
+        assert!(Permit::new("make a public playlist of jazz", &[]).check("create_playlist", &mk).is_ok());
+    }
+
+    #[test]
+    fn a_child_process_learns_a_skill_may_create() {
+        let none: &[String] = &[];
+        assert_eq!(Permit::new("tour kendrick playlist", none).in_skill().allow_for_child(none), ["create"]);
+        assert!(Permit::new("tour kendrick", none).in_skill().allow_for_child(none).is_empty());
     }
 
     #[test]

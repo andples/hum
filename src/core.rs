@@ -52,6 +52,10 @@ pub struct Core {
     consent: Mutex<Vec<crate::permit::Kind>>,
     /// Bumped by every list play: a background append stops when a newer list replaces its own.
     list_gen: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// Held while hum's playlist is written, so an append in flight can't land in a newer list.
+    list_lock: std::sync::Arc<Mutex<()>>,
+    /// Appends still running; a process about to exit waits for them (`finish`).
+    background: std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>,
 }
 
 #[derive(Default)]
@@ -84,6 +88,8 @@ impl Core {
             lists_refused: std::sync::atomic::AtomicBool::new(false),
             liked: Mutex::new(None),
             list_gen: Default::default(),
+            list_lock: Default::default(),
+            background: Default::default(),
             consent: Mutex::new(Vec::new()),
             speakers_locked: Default::default(),
             room_made: Default::default(),
@@ -143,7 +149,7 @@ impl Core {
         if let Some(a) = album {
             match self.sp.play(Some(&a), None, Some(json!({"uri": uri}))).await {
                 // A player that refuses the album (or the offset) still gets the track.
-                Err(e) if spotify::is_restricted(&e) || e.to_string().contains("400") => {}
+                Err(e) if spotify::is_restricted(&e) || spotify::is_bad_request(&e) => {}
                 other => return other,
             }
         }
@@ -170,8 +176,10 @@ impl Core {
         self.sp.play(Some(&format!("spotify:playlist:{id}")), None, Some(offset)).await?;
         if !whole && !rest.is_empty() {
             let (sp, gen_now, rest) = (self.sp.clone(), self.list_gen.clone(), rest.to_vec());
-            tokio::spawn(async move {
+            let lock = self.list_lock.clone();
+            let task = tokio::spawn(async move {
                 for chunk in rest.chunks(100) {
+                    let _writing = lock.lock().await;
                     if gen_now.load(Relaxed) != generation {
                         return; // a newer list replaced this one
                     }
@@ -181,13 +189,26 @@ impl Core {
                     }
                 }
             });
+            let mut tasks = self.background.lock().unwrap();
+            tasks.retain(|t| !t.is_finished());
+            tasks.push(task);
         }
         Ok(())
+    }
+
+    /// Waits for background work. A CLI run without a daemon and `hum mcp` call this before
+    /// they exit: otherwise a long list would stop at its first 100 tracks.
+    pub async fn finish(&self) {
+        let tasks = std::mem::take(&mut *self.background.lock().unwrap());
+        for t in tasks {
+            let _ = t.await;
+        }
     }
 
     /// Puts `uris` in hum's private playlist (id kept in the state dir) and returns its id.
     /// The playlist is made again only when Spotify says the old one is gone or not the user's.
     async fn fill_list_playlist(&self, uris: &[String]) -> Result<String> {
+        let _writing = self.list_lock.lock().await;
         let file = paths::state_dir().join("list-playlist");
         if let Ok(id) = std::fs::read_to_string(&file) {
             let id = id.trim().to_string();
@@ -202,8 +223,7 @@ impl Core {
             .create_playlist("hum", "What hum is playing as a list of tracks. hum replaces it each time.", false)
             .await?;
         let id = p["id"].as_str().ok_or_else(|| anyhow!("new playlist has no id"))?.to_string();
-        std::fs::create_dir_all(paths::state_dir())?;
-        std::fs::write(&file, &id)?;
+        paths::write_private(&file, id.as_bytes())?;
         self.invalidate_playlists().await;
         self.sp.playlist_replace(&id, uris).await?;
         Ok(id)
@@ -467,7 +487,9 @@ impl Core {
         match backend {
             Backend::Off => bail!("agent is off (agent.backend = \"off\")"),
             Backend::ClaudeCli => {
-                let reply = tokio::time::timeout(agent::RUN_LIMIT, agent::run_claude_cli(self, input, said, allow, events, &mut spent))
+                // `hum mcp` makes its own permit and doesn't know this is a skill run.
+                let allow = permit.allow_for_child(allow);
+                let reply = tokio::time::timeout(agent::RUN_LIMIT, agent::run_claude_cli(self, input, said, &allow, events, &mut spent))
                     .await
                     .unwrap_or_else(|_| Err(anyhow!("the agent took more than {} minutes", agent::RUN_LIMIT.as_secs() / 60)))?;
                 return Ok(done(reply, &spent));
@@ -495,7 +517,9 @@ impl Core {
             eprintln!("agent: {e:#}; retrying without earlier thinking");
             convo.messages.truncate(before);
             agent::strip_thinking(&mut convo.messages);
-            result = agent::run_api(self, &key, &mut convo.messages, input, permit, events, &mut spent).await;
+            result = tokio::time::timeout(agent::RUN_LIMIT, agent::run_api(self, &key, &mut convo.messages, input, permit, events, &mut spent))
+                .await
+                .unwrap_or_else(|_| Err(anyhow!("the agent took more than {} minutes", agent::RUN_LIMIT.as_secs() / 60)));
         }
         match result {
             Ok(reply) => {
@@ -660,7 +684,11 @@ impl Core {
             return Ok(json!({"resumed": false}));
         }
         self.sp.player_changed();
-        let paused = self.sp.state().await?.is_some_and(|s| s["is_playing"] != true);
+        // Only the phone: if playback has moved to hum since, a resume would start the speakers.
+        let away = self.cfg.read().await.spotify.away_device.to_lowercase();
+        let paused = self.sp.state().await?.is_some_and(|s| {
+            s["is_playing"] != true && !away.is_empty() && s["device"]["name"].as_str().unwrap_or("").to_lowercase().contains(&away)
+        });
         if paused {
             self.sp.play(None, None, None).await?;
         }

@@ -56,7 +56,7 @@ run may use one of these only when:
 
 - what the user typed has a matching whole word (remove, delete, get rid of, take out,
   dedupe, duplicates… for removals; unlike, unsave, unfollow… for the library; public,
-  share, publish), or
+  share, publish; creating a public playlist needs both this and the words below), or
 - the skill they ran by name allows it: `allow: [remove]` (or `unlike`, `public`, `create`). The skill's
   body never counts as the user's words.
 
@@ -68,7 +68,8 @@ which uses hum's single private "hum" playlist, replaced each time. Spotify's AP
 folders, so that one playlist is hum's scratch space.
 
 Otherwise the tool answers "Refused…" and the agent asks in its reply. A short "yes" next
-grants exactly what was refused. One run removes at most 200 items on the user's words alone;
+grants exactly what was refused; a reply with anything else in it is a new request. One run
+removes at most 200 items on the user's words or that "yes";
 a skill's `allow` lifts that. `clean up` and `on repeat` use `allow: [remove]`.
 
 `hum mcp` (Claude Code, claude -p) refuses them too unless `HUM_MCP_DESTRUCTIVE=1` is set for
