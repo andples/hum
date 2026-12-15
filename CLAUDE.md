@@ -2,7 +2,7 @@
 
 Spotify control: a Rust core (CLI, daemon, agent, MCP) plus native front ends.
 
-- Start here: `DESIGN.md`, then the newest file in `docs/handoffs/`.
+- Start here: `DESIGN.md`.
 - The front-end contract is `docs/PROTOCOL.md`. Keep it in sync with `src/daemon.rs` and
   `src/commands.rs`.
 - The core must keep building on macOS and Linux.

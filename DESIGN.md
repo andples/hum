@@ -4,8 +4,6 @@ Control Spotify without the Spotify app. You get global hotkeys, a command bar w
 autocomplete, and an agent for anything that isn't a fixed command ("make a playlist of
 every Kendrick studio album"). A local player daemon replaces the official app.
 
-Working name. Rename freely.
-
 ## Pieces
 
 ```
@@ -44,38 +42,34 @@ Working name. Rename freely.
     with the restart.
   - **spotifyd drops out mid-session.** librespot doesn't rebuild its session when Spotify's
     server closes it: the buffered track plays out, the next track's audio key times out,
-    it decodes junk and exits, and launchd restarts it with nothing playing (2026-12-08: 25
-    closes, 13 crashes). The daemon reads `spotify.player_log` and, on those lines while hum
+    it decodes junk and exits, and launchd restarts it with nothing playing. The daemon reads `spotify.player_log` and, on those lines while hum
     plays, restarts the player and resumes at the same track and position (`watchdog.rs`).
   - **No audio cache.** spotifyd stores audio in `cache_path` itself, next to the login, and
     librespot's `max_cache_size` limiter evicts any file under it by access time. Once the
     cache filled (~1 GB), it deleted `credentials.json` and spotifyd crash-looped with "no
-    credentials found" (2026-12-08, 3000+ restarts). `no_audio_cache = true` removes the limiter.
+    credentials found". `no_audio_cache = true` removes the limiter.
 - **Walking away** (PROTOCOL.md, "Walking away"): when headphones disconnect, the Mac app
     pauses hum's player on the CoreAudio event (`headphones_left`), then `handoff` moves
     playback to `spotify.away_device` (the iPhone) if it's listed, or leaves it paused. The
     speakers are never resumed automatically: the app skips `device hum`/`play` after such a
     change, and the daemon refuses unrecorded resumes until the user issues a command. Lock
     and sleep hand off too when listed in `spotify.away_on` (default headphones and sleep).
-    Verified live on 2026-12-08 through the daemon: hum playing → paused → moved to the iPhone
-    (listed as "iPhone" while its Spotify app was in the background), and the follower's
-    `play` refused. Not yet exercised with real AirPods, a lock or a lid close. What spotifyd
-    does when its output device vanishes is still unverified; pausing first covers it.
-- **Headphones connected to two devices** (Sony WH-1000XM6, 2026-12-08): opening Spotify
+    What spotifyd does when its output device vanishes is unverified; pausing first covers it.
+- **Headphones connected to two devices** (tested with Sony WH-1000XM6): opening Spotify
     on the iPhone takes the headphones' audio, even when the phone only shows "playing on
     hum". hum keeps playing into a Mac output that is silent, and macOS can't tell. Pausing,
     resuming and restarting spotifyd don't bring it back; closing the iPhone app does,
     within seconds. The phone also appears in the device list at that moment. Separately,
     reconnecting the phone to the headphones makes its Spotify take over playback; a new
-    play from the Mac takes it back (verified, with sound).
+    play from the Mac takes it back.
 - **Coming back** (`spotify.headphones`): an idle iPhone drops off Spotify's device list
-    within ~30 s (measured 2026-12-08, Background App Refresh on), so walking away usually
+    within ~30 s (measured with Background App Refresh on), so walking away usually
     pauses rather than moves, and an earcup tap resumes on the phone. The headphones don't
     reconnect to the Mac by themselves either. So the Mac app connects them (IOBluetooth
     `openConnection`) while someone is at the Mac, and when they connect, `come_back` with
     reason "headphones" moves what Spotify plays on the phone to the Mac. Its menu bar icon is
-    the headphones glyph while they're connected. The XM6 refuses the Mac while the phone
-    streams to it and connects at once when the phone pauses (verified 2026-12-08), so hum
+    the headphones glyph while they're connected. Headphones like the XM6 refuse the Mac while the phone
+    streams to them and connect at once when the phone pauses, so hum
     pauses Spotify on the phone first (`make_room`). Disconnecting from the Mac's Bluetooth
     menu stops all this until they connect again.
 - **Front ends:** a Mac menu-bar app (Swift) first. On Linux, Hyprland binds call
@@ -113,8 +107,7 @@ Both use the same tool set. `api` runs the loop in-process. `claude-cli` runs
 The default model is `claude-haiku-5-5` at effort `low`, with Anthropic's advisor tool
 backed by `claude-opus-5-5` (`agent.advisor`, `api` backend only). Most requests are a search
 and a play, which Haiku handles for about a tenth of a cent. The advisor is consulted only by
-skills marked `advisor: true` (owner's choice, 2026-12-08: it was 83% of the bill at about 2¢ a
-consult). The skill's prompt asks for it, so the tools and system prompt never change. Opus as the main model cost about
+skills marked `advisor: true` (a consult costs about 2¢, far more than the request itself). The skill's prompt asks for it, so the tools and system prompt never change. Opus as the main model cost about
 2–3¢ per request, mostly from writing the ~4k-token tool prompt to the cache.
 
 ## Spotify constraints (Development Mode, Feb 2026 rules)
@@ -158,7 +151,6 @@ src/
 - **M1 (this repo, done):** Rust core: CLI, daemon, protocol, fixed commands, completion,
   agent (both backends), MCP, hotkey config, Hyprland export.
 - **M2 (done, `mac/`):** Mac menu-bar app: hotkeys, a Sol-style command bar with history,
-  skills, param editors and usage, voice, utheme theming. In daily use against real Spotify
-  (see the newest handoff).
+  skills, param editors and usage, voice, utheme theming. In daily use.
 - **M3:** Linux front end, using the Mac app as the baseline.
 - Later ideas, not commitments: now-playing push events, lyrics, Homebrew/AUR packaging.
