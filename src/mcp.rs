@@ -20,7 +20,9 @@ fn permit_from_env() -> Permit {
     }
     let said = std::env::var("HUM_MCP_SAID").unwrap_or_default();
     let allow: Vec<String> = std::env::var("HUM_MCP_ALLOW").unwrap_or_default().split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
-    Permit::new(&said, &allow)
+    let permit = Permit::new(&said, &allow);
+    // The user ran a skill by name: its [playlist] or [apply] counts.
+    if std::env::var("HUM_MCP_SKILL").is_ok_and(|v| v == "1") { permit.in_skill() } else { permit }
 }
 
 pub async fn serve(core: &Core) -> Result<()> {

@@ -507,9 +507,7 @@ impl Core {
         match backend {
             Backend::Off => bail!("agent is off (agent.backend = \"off\")"),
             Backend::ClaudeCli => {
-                // `hum mcp` makes its own permit and doesn't know this is a skill run.
-                let allow = permit.allow_for_child(allow);
-                let reply = tokio::time::timeout(agent::RUN_LIMIT, agent::run_claude_cli(self, input, said, &allow, events, &mut spent))
+                let reply = tokio::time::timeout(agent::RUN_LIMIT, agent::run_claude_cli(self, input, said, allow, permit.is_skill(), events, &mut spent))
                     .await
                     .unwrap_or_else(|_| Err(anyhow!("the agent took more than {} minutes", agent::RUN_LIMIT.as_secs() / 60)))?;
                 return Ok(done(reply, &spent));

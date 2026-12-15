@@ -283,7 +283,7 @@ cached tokens too.
 | `next` / `skip` / `n` | next track |
 | `prev` / `back` / `p` | previous track |
 | `like` / `unlike` | save or remove the current track in Liked Songs (`like this song`, `like it` too) |
-| `like <song>` | like a song by name (the clear best track match; unclear goes to the agent) |
+| `like <song>` | like a song by name (the clear best track match; unclear goes to the agent; `like them` with no agent list to refer to is an error, "like what?") |
 | `shuffle [on\|off]` | toggle or set |
 | `repeat [off\|context\|track]` | cycle or set (`one`, `all` also work) |
 | `vol N` / `vol +N` / `vol -N` / `vol +` / `vol -` / `mute` | volume. Bare `+`/`-` uses `spotify.volume_step` |

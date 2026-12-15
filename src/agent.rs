@@ -400,7 +400,7 @@ pub fn final_text(content: &Value) -> String {
 }
 
 /// `claude -p` with hum's MCP server. Single turn, no follow-up memory.
-pub async fn run_claude_cli(core: &Core, input: &str, said: &str, allow: &[String], events: Events<'_>, spent: &mut Tally) -> Result<String> {
+pub async fn run_claude_cli(core: &Core, input: &str, said: &str, allow: &[String], skill: bool, events: Events<'_>, spent: &mut Tally) -> Result<String> {
     let (claude, model) = {
         let c = core.cfg.read().await;
         (c.agent.claude_path.clone(), c.agent.model.clone())
@@ -419,6 +419,7 @@ pub async fn run_claude_cli(core: &Core, input: &str, said: &str, allow: &[Strin
         // `hum mcp` gates destructive tools on these (see mcp::permit_from_env).
         .env("HUM_MCP_SAID", said)
         .env("HUM_MCP_ALLOW", allow.join(","))
+        .env("HUM_MCP_SKILL", if skill { "1" } else { "0" })
         .env_remove("HUM_MCP_DESTRUCTIVE")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

@@ -83,6 +83,10 @@ pub fn is_bad_request(e: &anyhow::Error) -> bool {
     e.downcast_ref::<ApiError>().is_some_and(|a| a.status == 400)
 }
 
+pub fn is_not_found(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<ApiError>().is_some_and(|a| a.status == 404)
+}
+
 type Query<'a> = &'a [(&'a str, String)];
 
 impl Spotify {
@@ -401,7 +405,7 @@ impl Spotify {
                 Ok(()) => return Ok(()),
                 // What was asked for is bad or gone: moving first would only stop the music
                 // that's playing on the other device.
-                Err(e) if is_restricted(&e) || is_bad_request(&e) || (is_gone(&e) && !is_no_device(&e)) => return Err(e),
+                Err(e) if is_restricted(&e) || is_bad_request(&e) || (is_not_found(&e) && !is_no_device(&e)) => return Err(e),
                 // Some players only accept commands once active: move there, then play.
                 Err(e) => {
                     eprintln!("take over with device_id: {e:#}; transferring first");

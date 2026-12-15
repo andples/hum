@@ -101,7 +101,9 @@ pub struct Permit {
 /// something else" or "ok computer" is a new request, not a yes.
 pub fn is_yes(text: &str) -> bool {
     const YES: &[&str] = &["yes", "yeah", "yep", "yup", "sure", "ok", "okay", "confirm", "y"];
-    const FILLER: &[&str] = &["please", "do", "it", "go", "ahead", "that", "them", "those", "this", "all", "of", "make", "thanks"];
+    const FILLER: &[&str] = &["please", "do", "it", "go", "ahead", "that", "them", "those", "this", "all", "of", "make", "thanks", "the",
+        // What was asked, said back: "yes, delete it".
+        "remove", "delete", "unlike", "unfollow", "create", "share", "publish", "public", "playlist"];
     let t = text.to_lowercase();
     let words: Vec<&str> = t.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
     let agrees = words.first().is_some_and(|w| YES.contains(w))
@@ -128,15 +130,9 @@ impl Permit {
         self
     }
 
-    /// `allow` for a child process that gets the user's words but not that they ran a skill.
-    pub fn allow_for_child(&self, allow: &[String]) -> Vec<String> {
-        let mut allow = allow.to_vec();
-        for kind in [Kind::Create, Kind::Remove] {
-            if self.skill && self.asked(kind) && !allow.iter().any(|a| a == kind.name()) {
-                allow.push(kind.name().into());
-            }
-        }
-        allow
+    /// The user ran a skill by name (a child process has to be told).
+    pub fn is_skill(&self) -> bool {
+        self.skill
     }
 
     /// The user's own words ask for this kind.
@@ -180,9 +176,9 @@ impl Permit {
         }
         if !self.granted.contains(&kind) && !self.asked(kind) {
             self.refused.lock().unwrap().push(kind);
+            let what = if kind == Kind::DropPlaylist { "unfollowing (deleting) a playlist" } else { kind.name() };
             return Err(format!(
-                "Refused: {} needs the user's own say-so, and their request didn't ask for it. Don't retry; ask them in your reply.",
-                kind.name()
+                "Refused: {what} needs the user's own say-so, and their request didn't ask for it. Don't retry; ask them in your reply."
             ));
         }
         let total = self.removed.fetch_add(count, Ordering::Relaxed) + count;
@@ -298,7 +294,7 @@ mod tests {
 
     #[test]
     fn yes_is_only_a_yes() {
-        for q in ["yes", "Yes please", "sure, go ahead", "ok do it", "yes, all of them", "please do", "y"] {
+        for q in ["yes", "Yes please", "sure, go ahead", "ok do it", "yes, all of them", "please do", "y", "yes, delete it", "yes create it", "yes remove them"] {
             assert!(is_yes(q), "{q}");
         }
         for q in ["ok play something else", "ok computer", "yes but not that one", "ok no", "no", "", "do", "it"] {
@@ -320,13 +316,6 @@ mod tests {
         assert!(Permit::new("share kendrick", &[]).check("create_playlist", &mk).is_err());
         assert!(Permit::new("time machine 1999", &["create".into()]).check("create_playlist", &mk).is_err());
         assert!(Permit::new("make a public playlist of jazz", &[]).check("create_playlist", &mk).is_ok());
-    }
-
-    #[test]
-    fn a_child_process_learns_a_skill_may_create() {
-        let none: &[String] = &[];
-        assert_eq!(Permit::new("tour kendrick playlist", none).in_skill().allow_for_child(none), ["create"]);
-        assert!(Permit::new("tour kendrick", none).in_skill().allow_for_child(none).is_empty());
     }
 
     #[test]
