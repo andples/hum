@@ -68,7 +68,7 @@ pub fn definitions() -> Vec<Value> {
         tool("recently_played", "Tracks the user played recently, newest first.", json!({"limit": {"type": "integer", "minimum": 1, "maximum": 50}}), &[]),
         tool(
             "liked_tracks",
-            "A page of the user's Liked Songs, most recently liked first. To play Liked Songs use play_liked instead.",
+            "A page of the user's Liked Songs, most recently liked first, with added_at. To play Liked Songs use play_liked instead.",
             json!({"limit": {"type": "integer", "minimum": 1, "maximum": 50}, "offset": {"type": "integer", "minimum": 0}}),
             &[],
         ),
@@ -285,7 +285,14 @@ pub async fn call(core: &Core, name: &str, input: &Value, permit: &crate::permit
             let items = sp
                 .saved_tracks(input["limit"].as_u64().unwrap_or(50) as usize, input["offset"].as_u64().unwrap_or(0) as usize)
                 .await?;
-            Ok(json!(items.iter().map(|i| slim_track(&i["track"])).collect::<Vec<_>>()))
+            Ok(json!(items
+                .iter()
+                .map(|i| {
+                    let mut t = slim_track(&i["track"]);
+                    t["added_at"] = i["added_at"].clone();
+                    t
+                })
+                .collect::<Vec<_>>()))
         }
         "my_playlists" => {
             let me = core.me_id().await?;
